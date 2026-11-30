@@ -1116,7 +1116,9 @@ function scaledDimensions(metadata, resize) {
     };
 }
 function finalDimensions(metadata, resize) {
-    const scaled = scaledDimensions(metadata, resize);
+    return croppedDimensions(scaledDimensions(metadata, resize), resize);
+}
+function croppedDimensions(scaled, resize) {
     if (resize.fit !== "cover") {
         return scaled;
     }
@@ -1192,9 +1194,7 @@ function autoOrientedMetadata(buffer, metadata, autoOrient) {
         ? { width: base.height, height: base.width }
         : { width: base.width, height: base.height };
 }
-function assertOutputPixelBudget(metadata, resize, maxOutputPixels) {
-    const scaled = scaledDimensions(metadata, resize);
-    const target = finalDimensions(metadata, resize);
+function assertOutputPixelBudget(scaled, target, maxOutputPixels) {
     for (const candidate of [scaled, target]) {
         if (candidate.width > Math.floor(maxOutputPixels / candidate.height)) {
             throw rastermillError("RASTERMILL_OUTPUT_TOO_LARGE", `Image resize target exceeds the ${maxOutputPixels.toLocaleString("en-US")} pixel output limit: ${candidate.width}x${candidate.height}`);
@@ -1212,7 +1212,7 @@ function resizePhotonImage(photon, image, resize) {
         }
         const box = resizeBox(resize);
         if (resize.fit === "cover" && box && box.width > 0 && box.height > 0) {
-            const target = finalDimensions(source, resize);
+            const target = croppedDimensions(size, resize);
             const cropWidth = Math.min(target.width, resized.get_width());
             const cropHeight = Math.min(target.height, resized.get_height());
             const left = Math.max(0, Math.floor((resized.get_width() - cropWidth) / 2));
@@ -1934,27 +1934,18 @@ function encodedImage(data, format, metadataStatus) {
         chosen: { format },
     };
 }
-function hasExplicitEncodeWork(format, options) {
-    if (format === "jpeg") {
-        return options.format === "jpeg" && options.quality !== undefined;
-    }
-    if (format === "png") {
-        return options.format === "png" && options.compressionLevel !== undefined;
-    }
-    return options.format === "webp" && options.quality !== undefined;
-}
-function canReuseInputEncoding(buffer, format, header, resize, options) {
-    if (options.metadata !== "preserve") {
+function canReuseInputEncoding(header, target, options) {
+    if (options.metadata !== "preserve" || header.format !== options.format) {
         return false;
     }
-    if (!header || header.format !== format || hasExplicitEncodeWork(format, options)) {
+    if (options.format === "png"
+        ? options.compressionLevel !== undefined
+        : options.quality !== undefined) {
         return false;
     }
-    const autoOrient = options.autoOrient !== false;
-    if (autoOrient && header.orientation !== null && header.orientation !== 1) {
+    if (options.autoOrient !== false && header.orientation !== null && header.orientation !== 1) {
         return false;
     }
-    const target = finalDimensions(autoOrientedMetadata(buffer, header, autoOrient), resize);
     return target.width === header.width && target.height === header.height;
 }
 function encodeAutoOptions(options) {
@@ -2086,14 +2077,6 @@ function resizeForLimits(buffer, requested, limits, autoOrient, maxInputPixels) 
         enlarge: requested?.enlarge === true,
     };
 }
-function withResizeStatus(out, metadata, resize) {
-    const target = finalDimensions(metadata, resize);
-    return {
-        ...out,
-        resized: target.width !== metadata.width || target.height !== metadata.height,
-        chosen: { ...out.chosen, format: out.format },
-    };
-}
 function createProcessor(options) {
     const rastermill = {
         async probe(input) {
@@ -2187,8 +2170,10 @@ function createProcessor(options) {
             }
             const orientedMetadata = autoOrientedMetadata(buffer, header, encodeOptions.autoOrient !== false);
             const resize = normalizeResizeOptions(encodeOptions.resize, orientedMetadata);
-            assertOutputPixelBudget(orientedMetadata, resize, options.maxOutputPixels);
-            if (canReuseInputEncoding(buffer, encodeOptions.format, header, resize, encodeOptions)) {
+            const scaledTarget = scaledDimensions(orientedMetadata, resize);
+            const target = croppedDimensions(scaledTarget, resize);
+            assertOutputPixelBudget(scaledTarget, target, options.maxOutputPixels);
+            if (canReuseInputEncoding(header, target, encodeOptions)) {
                 return encodedImage(buffer, encodeOptions.format, "preserved");
             }
             const out = await runWithBackends(encodeOptions.format, options, {
@@ -2221,8 +2206,8 @@ function createProcessor(options) {
                     }
                 }
                 const native = {
-                    target: finalDimensions(orientedMetadata, resize),
-                    scaledTarget: scaledDimensions(orientedMetadata, resize),
+                    target,
+                    scaledTarget,
                     fit: resize.fit,
                     ...(encodeOptions.autoOrient === undefined
                         ? {}
@@ -2255,7 +2240,10 @@ function createProcessor(options) {
                 throw new Error(`Image backend ${backend} is not available for PNG encoding`);
             });
             encodeOptions.signal?.throwIfAborted();
-            return withResizeStatus(out, orientedMetadata, resize);
+            return {
+                ...out,
+                resized: target.width !== orientedMetadata.width || target.height !== orientedMetadata.height,
+            };
         },
         async encodeWithBudget(buffer, encodeOptions) {
             const budget = normalizeByteBudget(encodeOptions);

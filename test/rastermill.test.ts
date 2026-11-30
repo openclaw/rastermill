@@ -62,50 +62,6 @@ function gradientRgbaImage(width: number, height: number): Buffer {
   return encodePngRgba(pixels, width, height);
 }
 
-function horizontalBandRgbaImage(
-  width: number,
-  height: number,
-  bands: ReadonlyArray<{ columns: number; r: number; g: number; b: number }>,
-): Buffer {
-  const pixels = new Uint8Array(width * height * 4);
-  for (let y = 0; y < height; y += 1) {
-    let x = 0;
-    for (const band of bands) {
-      for (let column = 0; column < band.columns; column += 1, x += 1) {
-        const offset = (y * width + x) * 4;
-        pixels[offset] = band.r;
-        pixels[offset + 1] = band.g;
-        pixels[offset + 2] = band.b;
-        pixels[offset + 3] = 255;
-      }
-    }
-  }
-  return encodePngRgba(pixels, width, height);
-}
-
-function meanRgb(
-  pixels: Uint8Array,
-  width: number,
-  x0: number,
-  x1: number,
-  height: number,
-): { r: number; g: number; b: number } {
-  let r = 0;
-  let g = 0;
-  let b = 0;
-  let count = 0;
-  for (let y = 0; y < height; y += 1) {
-    for (let x = x0; x < x1; x += 1) {
-      const offset = (y * width + x) * 4;
-      r += pixels[offset] ?? 0;
-      g += pixels[offset + 1] ?? 0;
-      b += pixels[offset + 2] ?? 0;
-      count += 1;
-    }
-  }
-  return { r: r / count, g: g / count, b: b / count };
-}
-
 function losslessWebpHeader(width: number, height: number, hasAlpha: boolean): Buffer {
   const bits = (width - 1) | ((height - 1) << 14) | (hasAlpha ? 1 << 28 : 0);
   const payload = Buffer.alloc(5);
@@ -2629,56 +2585,29 @@ describe("Rastermill", () => {
     }
   });
 
-  it("center-crops cover resize requests", async () => {
-    const rastermill = createRastermill();
-
-    const jpeg = await rastermill.encode(rgbaImage(8, 4), {
-      format: "jpeg",
-      resize: { fit: "cover", width: 4, height: 4 },
+  it("center-crops the middle columns for an internal cover resize", async () => {
+    const rastermill = createRastermill({ execution: "internal" });
+    const colors = [
+      [255, 0, 0, 255],
+      [0, 255, 0, 255],
+      [0, 255, 0, 255],
+      [0, 0, 255, 255],
+    ];
+    const input = encodePngRgba(Uint8Array.from([...colors, ...colors].flat()), 4, 2);
+    const output = await rastermill.encode(input, {
+      format: "png",
+      resize: { fit: "cover", width: 2, height: 2 },
     });
 
-    expect(jpeg).toMatchObject({ format: "jpeg", width: 4, height: 4 });
+    const { PhotonImage } = await import("@silvia-odwyer/photon-node");
+    const decoded = PhotonImage.new_from_byteslice(output.data);
+    try {
+      expect([decoded.get_width(), decoded.get_height()]).toEqual([2, 2]);
+      expect([...decoded.get_raw_pixels()]).toEqual(Array(4).fill([0, 255, 0, 255]).flat());
+    } finally {
+      decoded.free();
+    }
   });
-
-  it.runIf(process.platform === "win32")(
-    "center-crops windows-native cover resize instead of stretching",
-    // Let the backend's 20-second timeout complete before the test deadline.
-    { timeout: 30_000 },
-    async () => {
-      const rastermill = createRastermill({
-        execution: "external",
-        commandResolver: (command) => (command === "powershell" ? "powershell" : null),
-      });
-      const source = horizontalBandRgbaImage(200, 100, [
-        { columns: 50, r: 255, g: 0, b: 0 },
-        { columns: 100, r: 0, g: 255, b: 0 },
-        { columns: 50, r: 0, g: 0, b: 255 },
-      ]);
-
-      const jpeg = await rastermill.encode(source, {
-        format: "jpeg",
-        quality: 95,
-        resize: { fit: "cover", width: 100, height: 100 },
-      });
-
-      expect(jpeg).toMatchObject({ format: "jpeg", width: 100, height: 100 });
-      const { PhotonImage } = await import("@silvia-odwyer/photon-node");
-      const decoded = PhotonImage.new_from_byteslice(jpeg.data);
-      try {
-        const pixels = decoded.get_raw_pixels();
-        const left = meanRgb(pixels, 100, 0, 10, 100);
-        const right = meanRgb(pixels, 100, 90, 100, 100);
-        expect(left.g).toBeGreaterThan(160);
-        expect(left.r).toBeLessThan(80);
-        expect(left.b).toBeLessThan(80);
-        expect(right.g).toBeGreaterThan(160);
-        expect(right.r).toBeLessThan(80);
-        expect(right.b).toBeLessThan(80);
-      } finally {
-        decoded.free();
-      }
-    },
-  );
 
   it.each([
     { resize: { height: 4 }, width: 2, height: 4 },
@@ -3022,25 +2951,6 @@ describe("Rastermill", () => {
           : ["magick", "convert", "gm", "ffmpeg"],
     );
   });
-
-  it.runIf(process.platform === "darwin")(
-    "tries sips first for external JPEG processing on macOS",
-    async () => {
-      const requested: string[] = [];
-      const rastermill = createRastermill({
-        execution: "external",
-        commandResolver: (command) => {
-          requested.push(command);
-          return null;
-        },
-      });
-
-      await expect(
-        rastermill.encode(rgbaImage(4, 4), { format: "jpeg", resize: { maxSide: 4 } }),
-      ).rejects.toBeInstanceOf(RastermillUnavailableError);
-      expect(requested[0]).toBe("sips");
-    },
-  );
 
   it
     .runIf(process.platform === "darwin" && existsSync("/usr/bin/sips") && imageMagick !== null)

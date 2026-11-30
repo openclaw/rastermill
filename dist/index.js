@@ -1584,7 +1584,7 @@ function ffmpegTransformArgs(buffer, native, resize) {
     }
     return {
         // FFmpeg does not consistently apply TIFF orientation; own it before scaling.
-        inputArgs: tiff ? ["-noautorotate"] : [],
+        inputArgs: tiff || native.autoOrient === false ? ["-noautorotate"] : [],
         outputArgs: filters.length > 0 ? ["-vf", filters.join(",")] : [],
     };
 }

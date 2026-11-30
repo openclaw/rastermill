@@ -286,9 +286,9 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 const DEFAULT_SEARCH_SIDES = [2048, 1536, 1280, 1024, 800] as const;
 const DEFAULT_PNG_COMPRESSION_LEVELS = [6, 7, 8, 9] as const;
 
+const AVIF_BRANDS = new Set(["avif", "avis"]);
 const ISO_BMFF_IMAGE_BRANDS = new Set([
-  "avif",
-  "avis",
+  ...AVIF_BRANDS,
   "heic",
   "heix",
   "hevc",
@@ -666,19 +666,14 @@ function readTiffPages(buffer: Buffer): TiffPage[] | null {
   return pages.length > 0 ? pages : null;
 }
 
-function largestTiffPage(pages: readonly TiffPage[]): TiffPage | null {
+function readLargestTiffPage(buffer: Buffer): TiffPage | null {
   let chosen: TiffPage | null = null;
-  for (const page of pages) {
+  for (const page of readTiffPages(buffer) ?? []) {
     if (pickLargerImageMetadata(chosen, page) !== chosen) {
       chosen = page;
     }
   }
   return chosen;
-}
-
-function readTiffMetadata(buffer: Buffer): ImageMetadata | null {
-  const pages = readTiffPages(buffer);
-  return pages ? largestTiffPage(pages) : null;
 }
 
 function readTiffEncodedPage(buffer: Buffer): TiffPage | null {
@@ -703,7 +698,7 @@ function readIsoBmffBoxSize(buffer: Buffer, offset: number, end: number): number
   return size32;
 }
 
-function isIsoBmffImage(buffer: Buffer): boolean {
+function hasIsoBmffBrand(buffer: Buffer, brands: ReadonlySet<string>): boolean {
   if (buffer.length < 16 || buffer.toString("ascii", 4, 8) !== "ftyp") {
     return false;
   }
@@ -712,24 +707,7 @@ function isIsoBmffImage(buffer: Buffer): boolean {
     return false;
   }
   for (let offset = 8; offset + 4 <= ftypSize; offset += 4) {
-    if (ISO_BMFF_IMAGE_BRANDS.has(buffer.toString("ascii", offset, offset + 4))) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function isAvifImage(buffer: Buffer): boolean {
-  if (buffer.length < 16 || buffer.toString("ascii", 4, 8) !== "ftyp") {
-    return false;
-  }
-  const ftypSize = readIsoBmffBoxSize(buffer, 0, buffer.length);
-  if (!ftypSize || ftypSize < 16 || ftypSize > buffer.length) {
-    return false;
-  }
-  for (let offset = 8; offset + 4 <= ftypSize; offset += 4) {
-    const brand = buffer.toString("ascii", offset, offset + 4);
-    if (brand === "avif" || brand === "avis") {
+    if (brands.has(buffer.toString("ascii", offset, offset + 4))) {
       return true;
     }
   }
@@ -790,7 +768,9 @@ function findIsoBmffIspeMetadata(
 }
 
 function readLargestIsoBmffImageMetadata(buffer: Buffer): ImageMetadata | null {
-  return isIsoBmffImage(buffer) ? findIsoBmffIspeMetadata(buffer, 0, buffer.length, 0) : null;
+  return hasIsoBmffBrand(buffer, ISO_BMFF_IMAGE_BRANDS)
+    ? findIsoBmffIspeMetadata(buffer, 0, buffer.length, 0)
+    : null;
 }
 
 type IsoBmffBox = {
@@ -919,7 +899,7 @@ function multiplyOrientationMatrices(
 function readIsoBmffPrimaryItemMetadata(
   buffer: Buffer,
 ): { metadata: ImageMetadata; orientation: number | null } | null {
-  if (!isIsoBmffImage(buffer)) {
+  if (!hasIsoBmffBrand(buffer, ISO_BMFF_IMAGE_BRANDS)) {
     return null;
   }
   const topLevel = readIsoBmffBoxes(buffer, 0, buffer.length);
@@ -994,11 +974,6 @@ function readIsoBmffOrientation(buffer: Buffer): number | null {
   return readIsoBmffPrimaryItemMetadata(buffer)?.orientation ?? null;
 }
 
-function readTiffOrientation(buffer: Buffer): number | null {
-  const pages = readTiffPages(buffer);
-  return pages ? (largestTiffPage(pages)?.orientation ?? null) : null;
-}
-
 function readImageOrientation(buffer: Buffer): number | null {
   return (
     readJpegExifOrientation(buffer) ??
@@ -1050,8 +1025,7 @@ function readJpegMetadata(buffer: Buffer): ImageMetadata | null {
 
 /** Read dimensions from a recognized image header without decoding pixels. Returns null when dimensions are unknown. */
 export function readImageMetadataFromHeader(input: ImageInput): ImageMetadata | null {
-  const buffer = toBuffer(input);
-  const probe = readImageProbeFromHeader(buffer);
+  const probe = readImageProbeFromHeader(input);
   return probe ? { width: probe.width, height: probe.height } : null;
 }
 
@@ -1086,13 +1060,12 @@ export function readImageProbeFromHeader(input: ImageInput): ImageProbe | null {
   if (bmp) {
     return { ...bmp, format: "bmp", hasAlpha: null, orientation: null, bytes: buffer.length };
   }
-  const tiff = readTiffMetadata(buffer);
+  const tiff = readLargestTiffPage(buffer);
   if (tiff) {
     return {
       ...tiff,
       format: "tiff",
       hasAlpha: null,
-      orientation: readTiffOrientation(buffer),
       bytes: buffer.length,
     };
   }
@@ -1101,7 +1074,7 @@ export function readImageProbeFromHeader(input: ImageInput): ImageProbe | null {
   if (heif) {
     return {
       ...heif,
-      format: isAvifImage(buffer) ? "avif" : "heif",
+      format: hasIsoBmffBrand(buffer, AVIF_BRANDS) ? "avif" : "heif",
       hasAlpha: null,
       orientation: primaryHeif?.orientation ?? null,
       bytes: buffer.length,
@@ -1880,10 +1853,7 @@ export function encodePngRgba(
   return Buffer.concat([
     PNG_SIGNATURE,
     pngChunk("IHDR", ihdr),
-    pngChunk(
-      "IDAT",
-      deflateSync(raw, { level: Math.max(0, Math.min(9, Math.round(compressionLevel))) }),
-    ),
+    pngChunk("IDAT", deflateSync(raw, { level: clampInteger(compressionLevel, 0, 9) })),
     pngChunk("IEND", Buffer.alloc(0)),
   ]);
 }
@@ -2026,36 +1996,29 @@ async function resolveExecutableFromPath(command: string): Promise<string | null
   return null;
 }
 
-async function resolveExecutable(
-  command: string,
-  options: ResolvedOptions,
-): Promise<string | null> {
-  return await options.commandResolver(command);
-}
-
 async function resolveExternalTool(
   backend: Exclude<ImageBackend, "photon">,
   options: ResolvedOptions,
 ): Promise<ExternalImageTool | null> {
   if (backend === "sips") {
-    const sips = await resolveExecutable("sips", options);
+    const sips = await options.commandResolver("sips");
     return sips && process.platform === "darwin"
       ? { backend, flavor: "sips", command: sips }
       : null;
   }
   if (backend === "windows-native") {
-    const powershell = await resolveExecutable("powershell", options);
+    const powershell = await options.commandResolver("powershell");
     return powershell && process.platform === "win32"
       ? { backend, flavor: "powershell", command: powershell }
       : null;
   }
   if (backend === "imagemagick") {
-    const magick = await resolveExecutable("magick", options);
+    const magick = await options.commandResolver("magick");
     if (magick) {
       return { backend, flavor: "magick", command: magick };
     }
     if (process.platform !== "win32") {
-      const convert = await resolveExecutable("convert", options);
+      const convert = await options.commandResolver("convert");
       if (convert) {
         return { backend, flavor: "convert", command: convert };
       }
@@ -2063,10 +2026,10 @@ async function resolveExternalTool(
     return null;
   }
   if (backend === "graphicsmagick") {
-    const gm = await resolveExecutable("gm", options);
+    const gm = await options.commandResolver("gm");
     return gm ? { backend, flavor: "gm", command: gm } : null;
   }
-  const ffmpeg = await resolveExecutable("ffmpeg", options);
+  const ffmpeg = await options.commandResolver("ffmpeg");
   return ffmpeg ? { backend, flavor: "ffmpeg", command: ffmpeg } : null;
 }
 
@@ -2853,17 +2816,6 @@ function bestChosen(
   };
 }
 
-function nativeResizeOptions(
-  metadata: ImageMetadata,
-  resize: NormalizedResizeOptions,
-): Pick<NativeEncodeOptions, "target" | "scaledTarget" | "fit"> {
-  return {
-    target: finalDimensions(metadata, resize),
-    scaledTarget: scaledDimensions(metadata, resize),
-    fit: resize.fit,
-  };
-}
-
 function normalizeEncodeOptions(options: EncodeOptions | undefined): EncodeOptions {
   return { ...(options ?? { format: "auto" }) };
 }
@@ -3099,7 +3051,9 @@ function createProcessor(options: ResolvedOptions): Rastermill {
             }
           }
           const native: NativeEncodeOptions = {
-            ...nativeResizeOptions(orientedMetadata, resize),
+            target: finalDimensions(orientedMetadata, resize),
+            scaledTarget: scaledDimensions(orientedMetadata, resize),
+            fit: resize.fit,
             ...(encodeOptions.autoOrient === undefined
               ? {}
               : { autoOrient: encodeOptions.autoOrient }),

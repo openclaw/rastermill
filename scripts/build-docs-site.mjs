@@ -120,7 +120,7 @@ function markdownToHtml(markdown, currentRel, headings = []) {
       flushBlockquote();
       if (fence) {
         html.push(
-          `<pre><code class="language-${escapeAttr(fence.lang)}">${highlightCode(fence.lines.join("\n"), fence.lang)}</code></pre>`,
+          `<pre><code class="language-${escapeHtml(fence.lang)}">${highlightCode(fence.lines.join("\n"), fence.lang)}</code></pre>`,
         );
         fence = null;
       } else {
@@ -254,7 +254,7 @@ function inline(text, currentRel) {
     .replace(/(^|[^*])\*([^*\s][^*]*?)\*(?!\*)/g, "$1<em>$2</em>")
     .replace(
       /\[([^\]]+)\]\(([^)]+)\)/g,
-      (_, label, href) => `<a href="${escapeAttr(rewriteHref(href, currentRel))}">${label}</a>`,
+      (_, label, href) => `<a href="${escapeHtml(rewriteHref(href, currentRel))}">${label}</a>`,
     )
     .replace(/&lt;(https?:\/\/[^\s<>]+)&gt;/g, '<a href="$1">$1</a>');
   const stashMarker = String.fromCharCode(0);
@@ -311,16 +311,16 @@ function layout({ page, html, toc, prev, next, sectionName }) {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${escapeHtml(title)}</title>
-  <meta name="description" content="${escapeAttr(description)}">
+  <meta name="description" content="${escapeHtml(description)}">
   <link rel="canonical" href="${canonicalUrl(page)}">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Rastermill">
-  <meta property="og:title" content="${escapeAttr(title)}">
-  <meta property="og:description" content="${escapeAttr(description)}">
+  <meta property="og:title" content="${escapeHtml(title)}">
+  <meta property="og:description" content="${escapeHtml(description)}">
   <meta property="og:url" content="${canonicalUrl(page)}">
   <meta name="twitter:card" content="summary">
-  <meta name="twitter:title" content="${escapeAttr(title)}">
-  <meta name="twitter:description" content="${escapeAttr(description)}">
+  <meta name="twitter:title" content="${escapeHtml(title)}">
+  <meta name="twitter:description" content="${escapeHtml(description)}">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -552,21 +552,12 @@ function highlightShell(code) {
 }
 
 function highlightShellLine(line) {
-  const stash = [];
-  const add = (match, cls) => {
-    stash.push(`<span class="${cls}">${escapeHtml(match)}</span>`);
-    return stashPlaceholder(stash.length - 1);
-  };
-  let working = line.replace(/(?:'[^']*'|"[^"]*")/g, (match) => add(match, "hl-s"));
-  working = working.replace(
-    /(^|\s)(--?[A-Za-z][A-Za-z0-9-]*)/g,
-    (_, lead, flag) => `${escapeHtml(lead)}${add(flag, "hl-f")}`,
-  );
-  working = working.replace(/\b(npm|pnpm|node|rastermill|magick|gm|ffmpeg|sips|curl)\b/g, (match) =>
-    add(match, "hl-cmd"),
-  );
-  working = working.replace(/\b(\d+(?:\.\d+)?)\b/g, (match) => add(match, "hl-n"));
-  return replaceStash(escapeHtml(working), stash);
+  return withStash(line, [
+    [/(?:'[^']*'|"[^"]*")/g, "hl-s"],
+    [/(?<!\S)--?[A-Za-z][A-Za-z0-9-]*/g, "hl-f"],
+    [/\b(npm|pnpm|node|rastermill|magick|gm|ffmpeg|sips|curl)\b/g, "hl-cmd"],
+    [/\b(\d+(?:\.\d+)?)\b/g, "hl-n"],
+  ]);
 }
 
 function highlightJs(code) {
@@ -656,8 +647,4 @@ function escapeHtml(value) {
     /[&<>"']/g,
     (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char],
   );
-}
-
-function escapeAttr(value) {
-  return escapeHtml(value);
 }

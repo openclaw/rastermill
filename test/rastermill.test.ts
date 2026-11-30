@@ -1366,20 +1366,22 @@ describe("Rastermill", () => {
     expect(result.chosen.maxSide).toBeGreaterThan(0);
   });
 
-  it("searches quality when encoding JPEG within a byte budget", async () => {
-    const rastermill = createRastermill();
-    const source = rgbaImage(64, 64, 255);
+  it("retries JPEG quality at the same dimensions to fit the byte budget", async () => {
+    const rastermill = createRastermill({ execution: "internal" });
+    const source = gradientRgbaImage(32, 32);
+    const high = await rastermill.encode(source, { format: "jpeg", quality: 80 });
+    const low = await rastermill.encode(source, { format: "jpeg", quality: 50 });
+    expect(high.bytes).toBeGreaterThan(low.bytes);
 
     const result = await rastermill.encode(source, {
       format: "jpeg",
-      maxBytes: 700,
-      search: { maxSide: [32, 16], quality: [80, 50] },
+      maxBytes: low.bytes,
+      search: { maxSide: [32], quality: [80, 50] },
     });
 
-    expect(result.bytes).toBeLessThanOrEqual(700);
     expect(result.withinBudget).toBe(true);
-    expect(result.chosen.maxSide).toBeGreaterThan(0);
-    expect(result.chosen.quality).toBeGreaterThan(0);
+    expect(result.chosen.quality).toBe(50);
+    expect(result.data).toEqual(low.data);
   });
 
   it("searches output settings against a base64 byte budget", async () => {

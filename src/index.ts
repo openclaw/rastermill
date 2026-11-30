@@ -220,27 +220,8 @@ type BudgetEncodedImage = EncodedImage & {
   withinBudget: boolean;
 };
 
-type AutoPolicyEncodeOptions = BaseEncodeOptions & {
-  opaque?: EncodeFormatPreference;
-  transparent?: TransparentEncodeFormatPreference;
-  maxBytes?: number;
-  maxBase64Bytes?: number;
-  search?: EncodeSearchOptions;
-  transparency?: EncodeTransparencyMode;
-  resize?: ResizeOptions;
-};
-
-type AutoEncodedImage = EncodedImage;
-
-type LimitEncodeOptions = BaseEncodeOptions & {
-  limits: ImageDimensionLimits;
-  opaque?: EncodeFormatPreference;
-  transparent?: TransparentEncodeFormatPreference;
-  maxBytes?: number;
-  maxBase64Bytes?: number;
-  search?: EncodeSearchOptions;
-  transparency?: EncodeTransparencyMode;
-};
+type AutoPolicyEncodeOptions = Omit<AutoEncodeOptions, "format" | "limits">;
+type LimitEncodeOptions = AutoPolicyEncodeOptions & { limits: ImageDimensionLimits };
 
 type ByteBudgetOptions = {
   maxBytes?: number;
@@ -275,8 +256,8 @@ export type Rastermill = {
 type RastermillInternal = Rastermill & {
   encodeDirect(input: ImageInput, options: SpecificEncodeOptions): Promise<EncodedImage>;
   encodeWithBudget(input: ImageInput, options: BudgetEncodeOptions): Promise<BudgetEncodedImage>;
-  encodeAuto(input: ImageInput, options?: AutoPolicyEncodeOptions): Promise<AutoEncodedImage>;
-  encodeWithLimits(input: ImageInput, options: LimitEncodeOptions): Promise<AutoEncodedImage>;
+  encodeAuto(input: ImageInput, options: AutoPolicyEncodeOptions): Promise<EncodedImage>;
+  encodeWithLimits(input: ImageInput, options: LimitEncodeOptions): Promise<EncodedImage>;
 };
 
 type ImageOperation = "encode" | "transparency";
@@ -303,8 +284,7 @@ const DEFAULT_JPEG_QUALITY = 85;
 const DEFAULT_PNG_COMPRESSION_LEVEL = 6;
 const DEFAULT_TEMP_PREFIX = "rastermill-";
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const DEFAULT_PNG_SIDES = [2048, 1536, 1280, 1024, 800] as const;
-const DEFAULT_LOSSY_SIDES = [2048, 1536, 1280, 1024, 800] as const;
+const DEFAULT_SEARCH_SIDES = [2048, 1536, 1280, 1024, 800] as const;
 const DEFAULT_PNG_COMPRESSION_LEVELS = [6, 7, 8, 9] as const;
 
 const ISO_BMFF_IMAGE_BRANDS = new Set([
@@ -2598,7 +2578,10 @@ function readRequiredEncodedMetadata(data: Buffer, format: EncodedImageFormat): 
     throw rastermillError("RASTERMILL_UNDECODABLE", `Unable to read ${format} output dimensions`);
   }
   if (metadata.format !== format) {
-    throw rastermillError("RASTERMILL_UNDECODABLE", `Expected ${format} output, received ${metadata.format}`);
+    throw rastermillError(
+      "RASTERMILL_UNDECODABLE",
+      `Expected ${format} output, received ${metadata.format}`,
+    );
   }
   return metadata;
 }
@@ -2755,21 +2738,9 @@ function canReuseInputEncoding(
 }
 
 function encodeAutoOptions(
-  options: AutoPolicyEncodeOptions | undefined,
+  options: AutoPolicyEncodeOptions,
 ): Required<Pick<AutoPolicyEncodeOptions, "opaque" | "transparent" | "transparency">> &
   Omit<AutoPolicyEncodeOptions, "opaque" | "transparent" | "transparency"> {
-  return {
-    ...options,
-    opaque: options?.opaque ?? { format: "jpeg" },
-    transparent: options?.transparent ?? { format: "png" },
-    transparency: options?.transparency ?? "auto",
-  };
-}
-
-function encodeWithLimitsOptions(
-  options: LimitEncodeOptions,
-): Required<Pick<LimitEncodeOptions, "opaque" | "transparent" | "transparency">> &
-  Omit<LimitEncodeOptions, "opaque" | "transparent" | "transparency"> {
   return {
     ...options,
     opaque: options.opaque ?? { format: "jpeg" },
@@ -2793,7 +2764,7 @@ function encodeAutoFormatOptions(
 
 function encodeAutoWithinBytesOptions(
   formatOptions: EncodeFormatPreference,
-  options: AutoPolicyEncodeOptions & ByteBudgetOptions,
+  options: AutoPolicyEncodeOptions,
 ): BudgetEncodeOptions {
   return {
     ...encodeAutoFormatOptions(formatOptions, options),
@@ -2836,19 +2807,17 @@ function searchResizeMaxSide(
 }
 
 function defaultSearchMaxSides(
-  format: EncodedImageFormat,
   resize: ResizeOptions | undefined,
   metadata: ImageMetadata,
 ): number[] {
-  const defaults = format === "png" ? [...DEFAULT_PNG_SIDES] : [...DEFAULT_LOSSY_SIDES];
   const resizeMaxSide = searchResizeMaxSide(resize, metadata);
   if (resizeMaxSide === undefined) {
-    return defaults;
+    return [...DEFAULT_SEARCH_SIDES];
   }
   const fractions = [0.75, 0.5, 0.375, 0.25, 0.1875, 0.125];
   const candidates = [
     resizeMaxSide,
-    ...defaults.filter((side) => side < resizeMaxSide),
+    ...DEFAULT_SEARCH_SIDES.filter((side) => side < resizeMaxSide),
     ...fractions.map((fraction) => Math.max(1, Math.floor(resizeMaxSide * fraction))),
   ];
   return [...new Set(candidates)].sort((a, b) => b - a);
@@ -2902,13 +2871,11 @@ async function resolveAutoTransparency(
 }
 
 function bestChosen(
-  out: EncodedImage | BudgetEncodedImage,
-  transparency: NonNullable<AutoEncodedImage["chosen"]["transparency"]>,
-): AutoEncodedImage {
-  const withinBudget = "withinBudget" in out ? { withinBudget: out.withinBudget } : {};
+  out: EncodedImage,
+  transparency: NonNullable<EncodedImage["chosen"]["transparency"]>,
+): EncodedImage {
   return {
     ...out,
-    ...withinBudget,
     chosen: {
       ...out.chosen,
       transparency,
@@ -3249,7 +3216,7 @@ function createProcessor(options: ResolvedOptions): Rastermill {
       );
       const maxSides = encodeOptions.search?.maxSide?.length
         ? [...encodeOptions.search.maxSide]
-        : defaultSearchMaxSides(encodeOptions.format, encodeOptions.resize, orientedMetadata);
+        : defaultSearchMaxSides(encodeOptions.resize, orientedMetadata);
       const qualities = encodeOptions.search?.quality?.length
         ? [...encodeOptions.search.quality]
         : encodeOptions.format === "webp" && encodeOptions.quality === undefined
@@ -3273,24 +3240,15 @@ function createProcessor(options: ResolvedOptions): Rastermill {
                 side,
                 orientedMetadata,
               );
-              const out =
-                encodeOptions.format === "jpeg"
-                  ? await rastermill.encodeDirect(buffer, {
-                      ...encodeOptions,
-                      ...(quality === undefined ? {} : { quality }),
-                      resize: nextResize,
-                    })
-                  : encodeOptions.format === "png"
-                    ? await rastermill.encodeDirect(buffer, {
-                        ...encodeOptions,
-                        ...(compressionLevel === undefined ? {} : { compressionLevel }),
-                        resize: nextResize,
-                      })
-                    : await rastermill.encodeDirect(buffer, {
-                        ...encodeOptions,
-                        ...(quality === undefined ? {} : { quality }),
-                        resize: nextResize,
-                      });
+              const tuning = {
+                ...(quality === undefined ? {} : { quality }),
+                ...(compressionLevel === undefined ? {} : { compressionLevel }),
+              };
+              const out = await rastermill.encodeDirect(buffer, {
+                ...encodeOptions,
+                ...tuning,
+                resize: nextResize,
+              });
               const withinBudget = isWithinByteBudget(out, budget);
               const candidate = {
                 ...out,
@@ -3298,8 +3256,7 @@ function createProcessor(options: ResolvedOptions): Rastermill {
                 chosen: {
                   ...out.chosen,
                   maxSide: side,
-                  ...(quality === undefined ? {} : { quality }),
-                  ...(compressionLevel === undefined ? {} : { compressionLevel }),
+                  ...tuning,
                 },
               };
               if (!smallest || candidate.bytes < smallest.bytes) {
@@ -3324,7 +3281,7 @@ function createProcessor(options: ResolvedOptions): Rastermill {
       throw rastermillError("RASTERMILL_UNDECODABLE", "Failed to encode image within byte budget");
     },
 
-    async encodeAuto(input, rawOptions = {}) {
+    async encodeAuto(input, rawOptions) {
       const buffer = toBuffer(input);
       const encodeOptions = encodeAutoOptions(rawOptions);
       const header = readImageProbeFromHeader(buffer);
@@ -3352,27 +3309,22 @@ function createProcessor(options: ResolvedOptions): Rastermill {
 
       const first = await rastermill.encodeWithBudget(
         buffer,
-        encodeAutoWithinBytesOptions(firstFormat, {
-          ...encodeOptions,
-        }),
+        encodeAutoWithinBytesOptions(firstFormat, encodeOptions),
       );
       if (!useTransparent || first.withinBudget || encodeOptions.transparency === "preserve") {
         return bestChosen(first, firstTransparency);
       }
       const flattened = await rastermill.encodeWithBudget(
         buffer,
-        encodeAutoWithinBytesOptions(encodeOptions.opaque, {
-          ...encodeOptions,
-        }),
+        encodeAutoWithinBytesOptions(encodeOptions.opaque, encodeOptions),
       );
       return bestChosen(flattened, alpha.hasAlphaChannel ? "flattened" : "not-present");
     },
 
-    async encodeWithLimits(input, rawOptions) {
+    async encodeWithLimits(input, { limits: rawLimits, ...encodeOptions }) {
       const buffer = toBuffer(input);
-      const encodeOptions = encodeWithLimitsOptions(rawOptions);
       const header = readImageProbeFromHeader(buffer);
-      const limits = normalizeDimensionLimits(encodeOptions.limits);
+      const limits = normalizeDimensionLimits(rawLimits);
       const requestedResize = encodeOptions.resize;
       const effectiveResize = resizeForLimits(
         buffer,
@@ -3402,21 +3354,10 @@ function createProcessor(options: ResolvedOptions): Rastermill {
           };
         }
       }
-      const out = await rastermill.encodeAuto(buffer, {
-        opaque: encodeOptions.opaque,
-        transparent: encodeOptions.transparent,
-        transparency: encodeOptions.transparency,
+      return await rastermill.encodeAuto(buffer, {
+        ...encodeOptions,
         ...(effectiveResize === undefined ? {} : { resize: effectiveResize }),
-        ...(encodeOptions.maxBytes === undefined ? {} : { maxBytes: encodeOptions.maxBytes }),
-        ...(encodeOptions.maxBase64Bytes === undefined
-          ? {}
-          : { maxBase64Bytes: encodeOptions.maxBase64Bytes }),
-        ...(encodeOptions.search === undefined ? {} : { search: encodeOptions.search }),
-        ...(encodeOptions.autoOrient === undefined ? {} : { autoOrient: encodeOptions.autoOrient }),
-        ...(encodeOptions.metadata === undefined ? {} : { metadata: encodeOptions.metadata }),
-        ...(encodeOptions.signal === undefined ? {} : { signal: encodeOptions.signal }),
       });
-      return out;
     },
   };
   return rastermill;

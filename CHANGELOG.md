@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Reject encoder output whose image format differs from the requested format.
-
+- Update the Vite 7 test dependency to 7.3.8.
 - Pin the reusable npm release workflow so retries find existing drafts and validate every release/asset listing page before writing.
 
 ## 0.4.1 - 2026-10-23

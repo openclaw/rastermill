@@ -13,8 +13,7 @@ const DEFAULT_JPEG_QUALITY = 85;
 const DEFAULT_PNG_COMPRESSION_LEVEL = 6;
 const DEFAULT_TEMP_PREFIX = "rastermill-";
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const DEFAULT_PNG_SIDES = [2048, 1536, 1280, 1024, 800];
-const DEFAULT_LOSSY_SIDES = [2048, 1536, 1280, 1024, 800];
+const DEFAULT_SEARCH_SIDES = [2048, 1536, 1280, 1024, 800];
 const DEFAULT_PNG_COMPRESSION_LEVELS = [6, 7, 8, 9];
 const ISO_BMFF_IMAGE_BRANDS = new Set([
     "avif",
@@ -2104,16 +2103,15 @@ function searchResizeMaxSide(resize, metadata) {
     const target = finalDimensions(metadata, normalizeResizeOptions(resize, metadata));
     return Math.max(target.width, target.height);
 }
-function defaultSearchMaxSides(format, resize, metadata) {
-    const defaults = format === "png" ? [...DEFAULT_PNG_SIDES] : [...DEFAULT_LOSSY_SIDES];
+function defaultSearchMaxSides(resize, metadata) {
     const resizeMaxSide = searchResizeMaxSide(resize, metadata);
     if (resizeMaxSide === undefined) {
-        return defaults;
+        return [...DEFAULT_SEARCH_SIDES];
     }
     const fractions = [0.75, 0.5, 0.375, 0.25, 0.1875, 0.125];
     const candidates = [
         resizeMaxSide,
-        ...defaults.filter((side) => side < resizeMaxSide),
+        ...DEFAULT_SEARCH_SIDES.filter((side) => side < resizeMaxSide),
         ...fractions.map((fraction) => Math.max(1, Math.floor(resizeMaxSide * fraction))),
     ];
     return [...new Set(candidates)].sort((a, b) => b - a);
@@ -2391,7 +2389,7 @@ function createProcessor(options) {
             const orientedMetadata = autoOrientedMetadata(buffer, metadata, encodeOptions.autoOrient !== false);
             const maxSides = encodeOptions.search?.maxSide?.length
                 ? [...encodeOptions.search.maxSide]
-                : defaultSearchMaxSides(encodeOptions.format, encodeOptions.resize, orientedMetadata);
+                : defaultSearchMaxSides(encodeOptions.resize, orientedMetadata);
             const qualities = encodeOptions.search?.quality?.length
                 ? [...encodeOptions.search.quality]
                 : encodeOptions.format === "webp" && encodeOptions.quality === undefined
@@ -2411,23 +2409,15 @@ function createProcessor(options) {
                         : [undefined]) {
                         try {
                             const nextResize = resizeForSearchMaxSide(encodeOptions.resize, side, orientedMetadata);
-                            const out = encodeOptions.format === "jpeg"
-                                ? await rastermill.encodeDirect(buffer, {
-                                    ...encodeOptions,
-                                    ...(quality === undefined ? {} : { quality }),
-                                    resize: nextResize,
-                                })
-                                : encodeOptions.format === "png"
-                                    ? await rastermill.encodeDirect(buffer, {
-                                        ...encodeOptions,
-                                        ...(compressionLevel === undefined ? {} : { compressionLevel }),
-                                        resize: nextResize,
-                                    })
-                                    : await rastermill.encodeDirect(buffer, {
-                                        ...encodeOptions,
-                                        ...(quality === undefined ? {} : { quality }),
-                                        resize: nextResize,
-                                    });
+                            const tuning = {
+                                ...(quality === undefined ? {} : { quality }),
+                                ...(compressionLevel === undefined ? {} : { compressionLevel }),
+                            };
+                            const out = await rastermill.encodeDirect(buffer, {
+                                ...encodeOptions,
+                                ...tuning,
+                                resize: nextResize,
+                            });
                             const withinBudget = isWithinByteBudget(out, budget);
                             const candidate = {
                                 ...out,
@@ -2435,8 +2425,7 @@ function createProcessor(options) {
                                 chosen: {
                                     ...out.chosen,
                                     maxSide: side,
-                                    ...(quality === undefined ? {} : { quality }),
-                                    ...(compressionLevel === undefined ? {} : { compressionLevel }),
+                                    ...tuning,
                                 },
                             };
                             if (!smallest || candidate.bytes < smallest.bytes) {

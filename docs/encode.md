@@ -122,9 +122,9 @@ type AutoEncodeOptions = {
 - **`auto`** (default) inspects transparent pixels only for known in-process
   alpha-capable formats (`png`, `gif`, `webp`), otherwise uses the header hint
   and chooses the opaque output.
-- **`prefer`** preserves alpha first, then flattens to the opaque
-  output if a transparent result cannot fit the active byte budget.
-- **`preserve`** never flattens alpha. If no transparent candidate fits, the
+- **`prefer`** tries the transparent format first, then tries the opaque format
+  if the first result exceeds the byte budget.
+- **`preserve`** keeps the transparent format for transparent inputs. If no candidate fits, the
   result is the smallest transparent candidate with `withinBudget: false`.
 - **`flatten`** always uses the opaque output.
 
@@ -134,6 +134,10 @@ type AutoEncodeOptions = {
 - **`flattened`** means the input had an alpha channel or transparent pixels and
   Rastermill chose the opaque output.
 - **`not-present`** means no alpha was detected from the inspected/header facts.
+
+For output with no alpha channel, use the default `opaque: { format: "jpeg" }`.
+If you select PNG or WebP for `opaque`, transparent pixels can survive encoding
+even when `chosen.transparency` is `"flattened"`.
 
 ## Byte Budgets
 

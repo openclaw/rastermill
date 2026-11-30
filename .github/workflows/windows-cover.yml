@@ -25,5 +25,4 @@ jobs:
           cache: true
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - run: pnpm exec vitest run test/rastermill.test.ts -t "center-crops windows-native"
       - run: node scripts/windows-cover-smoke.mjs

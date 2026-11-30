@@ -208,6 +208,15 @@ function jpegWithExifOrientation(
   orientation: number,
   byteOrder: "II" | "MM" = "II",
 ): Buffer {
+  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8]), jpegFrame(width, height)]);
+  return addExifOrientation(jpeg, orientation, byteOrder);
+}
+
+function addExifOrientation(
+  jpeg: Buffer,
+  orientation: number,
+  byteOrder: "II" | "MM" = "II",
+): Buffer {
   const tiff = Buffer.alloc(26);
   const writeU16 = (value: number, offset: number) =>
     byteOrder === "II" ? tiff.writeUInt16LE(value, offset) : tiff.writeUInt16BE(value, offset);
@@ -226,7 +235,7 @@ function jpegWithExifOrientation(
   app1[0] = 0xff;
   app1[1] = 0xe1;
   app1.writeUInt16BE(app1Payload.length + 2, 2);
-  return Buffer.concat([Buffer.from([0xff, 0xd8]), app1, app1Payload, jpegFrame(width, height)]);
+  return Buffer.concat([jpeg.subarray(0, 2), app1, app1Payload, jpeg.subarray(2)]);
 }
 
 async function writeImageToolScript(
@@ -702,12 +711,7 @@ describe("Rastermill", () => {
     );
 
     for (const byteOrder of ["II", "MM"] as const) {
-      const header = jpegWithExifOrientation(3, 2, expected.orientation, byteOrder);
-      const annotated = Buffer.concat([
-        jpeg.data.subarray(0, 2),
-        header.subarray(2, 4 + header.readUInt16BE(4)),
-        jpeg.data.subarray(2),
-      ]);
+      const annotated = addExifOrientation(jpeg.data, expected.orientation, byteOrder);
       expect(await rastermill.probe(annotated)).toMatchObject({
         width: 3,
         height: 2,
@@ -731,6 +735,45 @@ describe("Rastermill", () => {
       }
     }
   });
+
+  it.runIf(findExecutable("ffmpeg") !== null)(
+    "honors JPEG orientation opt-out through FFmpeg",
+    async () => {
+      const pixels = new Uint8Array(16 * 8 * 4);
+      pixels.fill(255, 16 * 4 * 4);
+      for (let offset = 3; offset < pixels.length; offset += 4) pixels[offset] = 255;
+      const jpeg = await createRastermill({ execution: "internal" }).encode(
+        encodePngRgba(pixels, 16, 8),
+        {
+          format: "jpeg",
+          quality: 100,
+        },
+      );
+      const source = addExifOrientation(jpeg.data, 6);
+      const rastermill = createRastermill({
+        execution: "external",
+        commandResolver: (name) => (name === "ffmpeg" ? findExecutable(name) : null),
+      });
+      const { PhotonImage } = await import("@silvia-odwyer/photon-node");
+      for (const autoOrient of [true, false]) {
+        const output = await rastermill.encode(source, {
+          format: "jpeg",
+          quality: 100,
+          autoOrient,
+        });
+        const decoded = PhotonImage.new_from_byteslice(output.data);
+        try {
+          expect([decoded.get_width(), decoded.get_height()]).toEqual(
+            autoOrient ? [8, 16] : [16, 8],
+          );
+          const topLeft = decoded.get_raw_pixels()[0]!;
+          expect(Math.abs(topLeft - (autoOrient ? 255 : 0))).toBeLessThan(16);
+        } finally {
+          decoded.free();
+        }
+      }
+    },
+  );
 
   it("reads and composes HEIF irot/imir transforms for the primary image", () => {
     // ISO/IEC 23008-12 §6.5.12.3 maps imir axis 0 to top/bottom

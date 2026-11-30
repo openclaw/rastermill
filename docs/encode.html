@@ -188,8 +188,8 @@ main{min-width:0;padding:32px clamp(20px,4.5vw,56px) 80px;max-width:1180px;margi
 <p><code>transparency</code> controls alpha handling:</p>
 <ul>
 <li><strong><code>auto</code></strong> (default) inspects transparent pixels only for known in-process alpha-capable formats (<code>png</code>, <code>gif</code>, <code>webp</code>), otherwise uses the header hint and chooses the opaque output.</li>
-<li><strong><code>prefer</code></strong> preserves alpha first, then flattens to the opaque output if a transparent result cannot fit the active byte budget.</li>
-<li><strong><code>preserve</code></strong> never flattens alpha. If no transparent candidate fits, the result is the smallest transparent candidate with <code>withinBudget: false</code>.</li>
+<li><strong><code>prefer</code></strong> tries the transparent format first, then tries the opaque format if the first result exceeds the byte budget.</li>
+<li><strong><code>preserve</code></strong> keeps the transparent format for transparent inputs. If no candidate fits, the result is the smallest transparent candidate with <code>withinBudget: false</code>.</li>
 <li><strong><code>flatten</code></strong> always uses the opaque output.</li>
 </ul>
 <p><code>chosen.transparency</code> reports what happened:</p>
@@ -198,6 +198,7 @@ main{min-width:0;padding:32px clamp(20px,4.5vw,56px) 80px;max-width:1180px;margi
 <li><strong><code>flattened</code></strong> means the input had an alpha channel or transparent pixels and Rastermill chose the opaque output.</li>
 <li><strong><code>not-present</code></strong> means no alpha was detected from the inspected/header facts.</li>
 </ul>
+<p>For output with no alpha channel, use the default <code>opaque: { format: &quot;jpeg&quot; }</code>. If you select PNG or WebP for <code>opaque</code>, transparent pixels can survive encoding even when <code>chosen.transparency</code> is <code>&quot;flattened&quot;</code>.</p>
 <h2 id="byte-budgets"><a class="anchor" href="#byte-budgets" aria-label="Anchor link">#</a>Byte Budgets</h2>
 <p>Add <code>maxBytes</code> to budget the raw output bytes, or <code>maxBase64Bytes</code> to budget the base64 payload length that messaging/model APIs often enforce. Rastermill searches output settings until the result fits, or returns the smallest candidate with <code>withinBudget: false</code>:</p>
 <pre><code class="language-ts"><span class="hl-k">const</span> out = <span class="hl-k">await</span> rastermill.encode(input, {

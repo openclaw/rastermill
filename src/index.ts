@@ -518,10 +518,14 @@ function readWebpAlphaChannel(buffer: Buffer): boolean | null {
   ) {
     return null;
   }
-  if (buffer.toString("ascii", 12, 16) === "VP8X") {
+  const chunkType = buffer.toString("ascii", 12, 16);
+  if (chunkType === "VP8 ") {
+    return false;
+  }
+  if (chunkType === "VP8X") {
     return (buffer[20] ?? 0) & 0x10 ? true : false;
   }
-  if (buffer.toString("ascii", 12, 16) === "VP8L") {
+  if (chunkType === "VP8L") {
     if (buffer.length < 25 || buffer[20] !== 0x2f) {
       return null;
     }

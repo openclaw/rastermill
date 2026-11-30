@@ -610,7 +610,7 @@ describe("Rastermill", () => {
       format: "webp",
       width: 13,
       height: 3,
-      hasAlpha: null,
+      hasAlpha: false,
     });
     expect(readImageProbeFromHeader(indexedTransparentPngHeader(2, 2))).toMatchObject({
       format: "png",
@@ -1330,6 +1330,10 @@ describe("Rastermill", () => {
   it("does not cross into internal processing for external transparency checks", async () => {
     const rastermill = createRastermill({ execution: "external" });
 
+    await expect(rastermill.transparency(lossyWebpHeader(13, 3))).resolves.toEqual({
+      hasAlphaChannel: false,
+      hasTransparentPixels: false,
+    });
     await expect(rastermill.transparency(rgbaImage(1, 1, 64))).rejects.toMatchObject({
       code: "RASTERMILL_IMAGE_PROCESSOR_UNAVAILABLE",
       operation: "transparency",

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recognize simple lossy WebP as opaque so external-only encoding can select its output format without loading Photon.
+
 - Honor `autoOrient: false` on JPEG inputs when FFmpeg performs the encoding.
 
 - Reject encoder output whose image format differs from the requested format.

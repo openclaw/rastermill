@@ -114,7 +114,7 @@ main{min-width:0;padding:32px clamp(20px,4.5vw,56px) 80px;max-width:1180px;margi
   orientation: number | <span class="hl-k">null</span>; <span class="hl-c">// EXIF orientation 1–8, or null</span>
 };</code></pre>
 <ul>
-<li><code>hasAlpha</code> is definitive for PNG (and WebP <code>VP8X</code>) and <code>false</code> for JPEG. For formats where the header doesn&#39;t carry it (<code>gif</code>, <code>bmp</code>, <code>tiff</code>, <code>heif</code>, <code>avif</code>), it is <code>null</code>.</li>
+<li><code>hasAlpha</code> is <code>false</code> for JPEG and simple lossy WebP. For PNG, lossless WebP (<code>VP8L</code>), and extended WebP (<code>VP8X</code>), it reports the header&#39;s alpha hint. For GIF, BMP, TIFF, HEIF, and AVIF, it is <code>null</code>.</li>
 <li><code>orientation</code> reports JPEG EXIF and TIFF orientation tags, or the equivalent HEIF/AVIF primary-image transform, when present.</li>
 <li>For linked TIFF pages, dimensions and orientation describe the largest page. This keeps the input pixel-budget check conservative; <code>encode</code> writes the first page using that page&#39;s own dimensions and orientation.</li>
 </ul>

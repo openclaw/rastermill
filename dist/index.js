@@ -1919,9 +1919,12 @@ async function externalToWebp(backend, buffer, native, options) {
     });
 }
 function readRequiredEncodedMetadata(data, format) {
-    const metadata = readImageMetadataFromHeader(data);
+    const metadata = readImageProbeFromHeader(data);
     if (!metadata) {
         throw rastermillError("RASTERMILL_UNDECODABLE", `Unable to read ${format} output dimensions`);
+    }
+    if (metadata.format !== format) {
+        throw rastermillError("RASTERMILL_UNDECODABLE", `Expected ${format} output, received ${metadata.format}`);
     }
     return metadata;
 }

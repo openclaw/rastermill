@@ -253,10 +253,10 @@ export type Rastermill = {
 };
 
 type RastermillInternal = Rastermill & {
-  encodeDirect(input: ImageInput, options: SpecificEncodeOptions): Promise<EncodedImage>;
-  encodeWithBudget(input: ImageInput, options: BudgetEncodeOptions): Promise<BudgetEncodedImage>;
-  encodeAuto(input: ImageInput, options: AutoPolicyEncodeOptions): Promise<EncodedImage>;
-  encodeWithLimits(input: ImageInput, options: LimitEncodeOptions): Promise<EncodedImage>;
+  encodeDirect(buffer: Buffer, options: SpecificEncodeOptions): Promise<EncodedImage>;
+  encodeWithBudget(buffer: Buffer, options: BudgetEncodeOptions): Promise<BudgetEncodedImage>;
+  encodeAuto(buffer: Buffer, options: AutoPolicyEncodeOptions): Promise<EncodedImage>;
+  encodeWithLimits(buffer: Buffer, options: LimitEncodeOptions): Promise<EncodedImage>;
 };
 
 type ImageOperation = "encode" | "transparency";
@@ -1039,7 +1039,10 @@ export function readImageMetadataFromHeader(input: ImageInput): ImageMetadata | 
 
 /** Read format, dimensions, alpha hints, orientation, and byte size from a recognized image header. */
 export function readImageProbeFromHeader(input: ImageInput): ImageProbe | null {
-  const buffer = toBuffer(input);
+  return probeBufferHeader(toBuffer(input));
+}
+
+function probeBufferHeader(buffer: Buffer): ImageProbe | null {
   const png = readPngMetadata(buffer);
   if (png) {
     return {
@@ -1145,7 +1148,7 @@ function assertPhotonDecodableHeader(buffer: Buffer, operation: ImageOperation):
   }
 }
 
-function validatePixelBudget(meta: ImageMetadata, maxInputPixels: number): ImageMetadata {
+function validatePixelBudget(meta: ImageMetadata, maxInputPixels: number): void {
   if (meta.width > Math.floor(maxInputPixels / meta.height)) {
     const pixels = Number.isSafeInteger(meta.width * meta.height)
       ? ` (${meta.width * meta.height} pixels)`
@@ -1155,18 +1158,18 @@ function validatePixelBudget(meta: ImageMetadata, maxInputPixels: number): Image
       `Image dimensions exceed the ${maxInputPixels.toLocaleString("en-US")} pixel input limit: ${meta.width}x${meta.height}${pixels}`,
     );
   }
-  return meta;
 }
 
-function assertHeaderPixelBudget(buffer: Buffer, maxInputPixels: number): ImageMetadata {
-  const meta = readImageMetadataFromHeader(buffer);
+function assertHeaderPixelBudget(buffer: Buffer, maxInputPixels: number): ImageProbe {
+  const meta = probeBufferHeader(buffer);
   if (!meta) {
     throw rastermillError(
       "RASTERMILL_UNDECODABLE",
       "Unable to determine image dimensions; refusing to process",
     );
   }
-  return validatePixelBudget(meta, maxInputPixels);
+  validatePixelBudget(meta, maxInputPixels);
+  return meta;
 }
 
 function readJpegExifOrientation(buffer: Buffer): number | null {
@@ -2302,7 +2305,7 @@ async function windowsNativeResize(
   format: "jpeg" | "png",
   options: ResolvedOptions,
 ): Promise<Buffer> {
-  const probe = readImageProbeFromHeader(buffer);
+  const probe = probeBufferHeader(buffer);
   if (probe?.format === "heif" || probe?.format === "avif") {
     throw new Error("Windows native image backend does not convert HEIC to JPEG");
   }
@@ -2494,7 +2497,7 @@ async function encodeLossyWithTool(
 }
 
 function readRequiredEncodedMetadata(data: Buffer, format: EncodedImageFormat): ImageMetadata {
-  const metadata = readImageProbeFromHeader(data);
+  const metadata = probeBufferHeader(data);
   if (!metadata) {
     throw rastermillError("RASTERMILL_UNDECODABLE", `Unable to read ${format} output dimensions`);
   }
@@ -2853,7 +2856,7 @@ function createProcessor(options: ResolvedOptions): Rastermill {
   const rastermill: RastermillInternal = {
     async probe(input) {
       const buffer = toBuffer(input);
-      const header = readImageProbeFromHeader(buffer);
+      const header = probeBufferHeader(buffer);
       if (header) {
         try {
           validatePixelBudget(header, options.maxInputPixels);
@@ -2867,14 +2870,7 @@ function createProcessor(options: ResolvedOptions): Rastermill {
 
     async transparency(input) {
       const buffer = toBuffer(input);
-      const header = readImageProbeFromHeader(buffer);
-      if (!header) {
-        throw rastermillError(
-          "RASTERMILL_UNDECODABLE",
-          "Unable to determine image dimensions; refusing to process",
-        );
-      }
-      validatePixelBudget(header, options.maxInputPixels);
+      const header = assertHeaderPixelBudget(buffer, options.maxInputPixels);
       if (header.hasAlpha === false) {
         return {
           hasAlphaChannel: false,
@@ -2907,18 +2903,18 @@ function createProcessor(options: ResolvedOptions): Rastermill {
     async encode(input, rawOptions) {
       const encodeOptions = normalizeEncodeOptions(rawOptions);
       encodeOptions.signal?.throwIfAborted();
+      const buffer = toBuffer(input);
       if (isAutoEncodeOptions(encodeOptions)) {
         if (encodeOptions.limits) {
           const { format: _format, ...optionsWithoutFormat } = encodeOptions;
-          return await rastermill.encodeWithLimits(input, {
+          return await rastermill.encodeWithLimits(buffer, {
             ...optionsWithoutFormat,
             limits: encodeOptions.limits,
           });
         }
-        return await rastermill.encodeAuto(input, encodeOptions);
+        return await rastermill.encodeAuto(buffer, encodeOptions);
       }
 
-      const buffer = toBuffer(input);
       const resize = encodeOptions.limits
         ? resizeForLimits(
             buffer,
@@ -2950,11 +2946,9 @@ function createProcessor(options: ResolvedOptions): Rastermill {
       return await rastermill.encodeDirect(buffer, exactOptions);
     },
 
-    async encodeDirect(input, encodeOptions) {
+    async encodeDirect(buffer, encodeOptions) {
       encodeOptions.signal?.throwIfAborted();
-      const buffer = toBuffer(input);
-      const header = readImageProbeFromHeader(buffer);
-      const metadata = assertHeaderPixelBudget(buffer, options.maxInputPixels);
+      const header = assertHeaderPixelBudget(buffer, options.maxInputPixels);
       const bmpDisposition = readBmpEncodeDisposition(buffer);
       if (bmpDisposition === "invalid") {
         throw rastermillError("RASTERMILL_UNDECODABLE", "Invalid or truncated BMP input");
@@ -2975,7 +2969,7 @@ function createProcessor(options: ResolvedOptions): Rastermill {
       }
       const orientedMetadata = autoOrientedMetadata(
         buffer,
-        metadata,
+        header,
         encodeOptions.autoOrient !== false,
       );
       const resize = normalizeResizeOptions(encodeOptions.resize, orientedMetadata);
@@ -3088,8 +3082,7 @@ function createProcessor(options: ResolvedOptions): Rastermill {
       return withResizeStatus(out, orientedMetadata, resize);
     },
 
-    async encodeWithBudget(input, encodeOptions) {
-      const buffer = toBuffer(input);
+    async encodeWithBudget(buffer, encodeOptions) {
       const budget = normalizeByteBudget(encodeOptions);
       const metadata = assertHeaderPixelBudget(buffer, options.maxInputPixels);
       const orientedMetadata = autoOrientedMetadata(
@@ -3164,10 +3157,9 @@ function createProcessor(options: ResolvedOptions): Rastermill {
       throw rastermillError("RASTERMILL_UNDECODABLE", "Failed to encode image within byte budget");
     },
 
-    async encodeAuto(input, rawOptions) {
-      const buffer = toBuffer(input);
+    async encodeAuto(buffer, rawOptions) {
       const encodeOptions = encodeAutoOptions(rawOptions);
-      const header = readImageProbeFromHeader(buffer);
+      const header = probeBufferHeader(buffer);
       const alpha = await resolveAutoTransparency(
         rastermill,
         encodeOptions.transparency,
@@ -3204,9 +3196,8 @@ function createProcessor(options: ResolvedOptions): Rastermill {
       return bestChosen(flattened, alpha.hasAlphaChannel ? "flattened" : "not-present");
     },
 
-    async encodeWithLimits(input, { limits: rawLimits, ...encodeOptions }) {
-      const buffer = toBuffer(input);
-      const header = readImageProbeFromHeader(buffer);
+    async encodeWithLimits(buffer, { limits: rawLimits, ...encodeOptions }) {
+      const header = probeBufferHeader(buffer);
       const limits = normalizeDimensionLimits(rawLimits);
       const requestedResize = encodeOptions.resize;
       const effectiveResize = resizeForLimits(

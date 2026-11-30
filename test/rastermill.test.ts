@@ -1228,20 +1228,18 @@ describe("Rastermill", () => {
     expect(readImageMetadataFromHeader(jpeg.data)).toEqual({ width: 4, height: 2 });
   });
 
-  it("copies caller-owned buffers before async processing", async () => {
+  it.each([
+    { format: "jpeg", resize: { maxSide: 4 }, quality: 82 },
+    { format: "auto", limits: { maxWidth: 4 } },
+    { format: "png", resize: { maxSide: 4 }, maxBytes: 1024 },
+  ] as const)("snapshots caller input for $format encoding", async (options) => {
     const rastermill = createRastermill();
     const source = rgbaImage(16, 8);
     const replacement = rgbaImage(64, 64);
 
-    const pending = rastermill.encode(source, {
-      format: "jpeg",
-      resize: { maxSide: 4 },
-      quality: 82,
-    });
+    const pending = rastermill.encode(source, options);
     replacement.copy(source, 0, 0, Math.min(source.length, replacement.length));
-    const jpeg = await pending;
-
-    expect(jpeg).toMatchObject({ width: 4, height: 2 });
+    await expect(pending).resolves.toMatchObject({ width: 4, height: 2 });
   });
 
   it("resizes PNG input while preserving alpha", async () => {

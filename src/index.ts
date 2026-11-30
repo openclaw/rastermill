@@ -240,7 +240,6 @@ type NativeEncodeOptions = {
   compressionLevel?: number;
   autoOrient?: boolean;
   signal?: AbortSignal;
-  metadata: ImageMetadataPolicy;
 };
 
 /** Rastermill processor instance. Create one when you need custom limits, execution mode, temp roots, or command resolution. */
@@ -2448,46 +2447,7 @@ async function externalToJpeg(
   if (tool.flavor === "powershell") {
     return await windowsNativeResize(tool, buffer, native, "jpeg", options);
   }
-  return await withImageTemp(options, async (workspace) => {
-    const input = await workspace.write("in.img", buffer);
-    const output = workspace.path("out.jpg");
-    if (tool.flavor === "ffmpeg") {
-      const qv = clampInteger(31 - quality * 0.29, 2, 31);
-      const transform = ffmpegTransformArgs(buffer, native, resize);
-      await runTool(
-        tool.command,
-        [
-          ...ffmpegCommonArgs(),
-          ...transform.inputArgs,
-          "-i",
-          input,
-          ...ffmpegStripArgs(),
-          ...transform.outputArgs,
-          "-frames:v",
-          "1",
-          "-q:v",
-          String(qv),
-          output,
-        ],
-        options,
-        native.signal,
-      );
-      return await workspace.read("out.jpg");
-    }
-    const args = [
-      firstImageScene(tool, input),
-      ...(resize ? convertResizeArgs(native) : []),
-      ...convertStripArgs(),
-      "-quality",
-      String(quality),
-      output,
-    ];
-    if (native.autoOrient !== false) {
-      args.splice(1, 0, "-auto-orient");
-    }
-    await runConvertTool(tool, args, options, native.signal);
-    return await workspace.read("out.jpg");
-  });
+  return await encodeLossyWithTool(tool, buffer, native, options, "jpeg", quality, resize);
 }
 
 async function externalToPng(
@@ -2531,11 +2491,28 @@ async function externalToWebp(
     throw new Error(`Image backend ${backend} is not available for WebP encoding`);
   }
   const quality = clampInteger(native.quality ?? DEFAULT_JPEG_QUALITY, 1, 100);
+  return await encodeLossyWithTool(tool, buffer, native, options, "webp", quality, true);
+}
+
+async function encodeLossyWithTool(
+  tool: Extract<ExternalImageTool, { backend: "imagemagick" | "graphicsmagick" | "ffmpeg" }>,
+  buffer: Buffer,
+  native: NativeEncodeOptions,
+  options: ResolvedOptions,
+  format: "jpeg" | "webp",
+  quality: number,
+  resize: boolean,
+): Promise<Buffer> {
   return await withImageTemp(options, async (workspace) => {
     const input = await workspace.write("in.img", buffer);
-    const output = workspace.path("out.webp");
+    const outputName = format === "jpeg" ? "out.jpg" : "out.webp";
+    const output = workspace.path(outputName);
     if (tool.flavor === "ffmpeg") {
-      const transform = ffmpegTransformArgs(buffer, native, true);
+      const qualityArgs =
+        format === "jpeg"
+          ? ["-q:v", String(clampInteger(31 - quality * 0.29, 2, 31))]
+          : ["-quality", String(quality)];
+      const transform = ffmpegTransformArgs(buffer, native, resize);
       await runTool(
         tool.command,
         [
@@ -2547,28 +2524,25 @@ async function externalToWebp(
           ...transform.outputArgs,
           "-frames:v",
           "1",
-          "-quality",
-          String(quality),
+          ...qualityArgs,
           output,
         ],
         options,
         native.signal,
       );
-      return await workspace.read("out.webp");
+    } else {
+      const args = [
+        firstImageScene(tool, input),
+        ...(native.autoOrient === false ? [] : ["-auto-orient"]),
+        ...(resize ? convertResizeArgs(native) : []),
+        ...convertStripArgs(),
+        "-quality",
+        String(quality),
+        output,
+      ];
+      await runConvertTool(tool, args, options, native.signal);
     }
-    const args = [
-      firstImageScene(tool, input),
-      ...convertResizeArgs(native),
-      ...convertStripArgs(),
-      "-quality",
-      String(quality),
-      output,
-    ];
-    if (native.autoOrient !== false) {
-      args.splice(1, 0, "-auto-orient");
-    }
-    await runConvertTool(tool, args, options, native.signal);
-    return await workspace.read("out.webp");
+    return await workspace.read(outputName);
   });
 }
 
@@ -2633,10 +2607,6 @@ function stripJpegMetadata(data: Buffer): Buffer {
     offset = segmentEnd;
   }
   return chunks.length === 1 ? data : Buffer.concat(chunks);
-}
-
-function normalizeMetadataPolicy(policy: ImageMetadataPolicy | undefined): ImageMetadataPolicy {
-  return policy ?? "strip";
 }
 
 function mimeTypeForEncodedFormat(format: EncodedImageFormat): EncodedImage["mimeType"] {
@@ -2723,7 +2693,7 @@ function canReuseInputEncoding(
   resize: NormalizedResizeOptions,
   options: SpecificEncodeOptions,
 ): boolean {
-  if (normalizeMetadataPolicy(options.metadata) !== "preserve") {
+  if (options.metadata !== "preserve") {
     return false;
   }
   if (!header || header.format !== format || hasExplicitEncodeWork(format, options)) {
@@ -3128,20 +3098,25 @@ function createProcessor(options: ResolvedOptions): Rastermill {
               resized.free();
             }
           }
+          const native: NativeEncodeOptions = {
+            ...nativeResizeOptions(orientedMetadata, resize),
+            ...(encodeOptions.autoOrient === undefined
+              ? {}
+              : { autoOrient: encodeOptions.autoOrient }),
+            ...(encodeOptions.signal === undefined ? {} : { signal: encodeOptions.signal }),
+          };
+          if (encodeOptions.format === "png") {
+            if (encodeOptions.compressionLevel !== undefined)
+              native.compressionLevel = encodeOptions.compressionLevel;
+          } else if (encodeOptions.quality !== undefined) {
+            native.quality = encodeOptions.quality;
+          }
           const nativeBackend = backend as Exclude<ImageBackend, "photon">;
           if (encodeOptions.format === "jpeg") {
             const jpeg = await externalToJpeg(
               nativeBackend,
               buffer,
-              {
-                ...nativeResizeOptions(orientedMetadata, resize),
-                ...(encodeOptions.quality === undefined ? {} : { quality: encodeOptions.quality }),
-                ...(encodeOptions.autoOrient === undefined
-                  ? {}
-                  : { autoOrient: encodeOptions.autoOrient }),
-                ...(encodeOptions.signal === undefined ? {} : { signal: encodeOptions.signal }),
-                metadata: normalizeMetadataPolicy(encodeOptions.metadata),
-              },
+              native,
               options,
               encodeOptions.resize !== undefined,
             );
@@ -3150,22 +3125,7 @@ function createProcessor(options: ResolvedOptions): Rastermill {
           if (encodeOptions.format === "webp") {
             if (backend === "imagemagick" || backend === "graphicsmagick" || backend === "ffmpeg") {
               return encodedImage(
-                await externalToWebp(
-                  backend,
-                  buffer,
-                  {
-                    ...nativeResizeOptions(orientedMetadata, resize),
-                    ...(encodeOptions.autoOrient === undefined
-                      ? {}
-                      : { autoOrient: encodeOptions.autoOrient }),
-                    ...(encodeOptions.quality === undefined
-                      ? {}
-                      : { quality: encodeOptions.quality }),
-                    ...(encodeOptions.signal === undefined ? {} : { signal: encodeOptions.signal }),
-                    metadata: normalizeMetadataPolicy(encodeOptions.metadata),
-                  },
-                  options,
-                ),
+                await externalToWebp(backend, buffer, native, options),
                 "webp",
                 "stripped",
               );
@@ -3178,22 +3138,7 @@ function createProcessor(options: ResolvedOptions): Rastermill {
             backend === "graphicsmagick"
           ) {
             return encodedImage(
-              await externalToPng(
-                backend,
-                buffer,
-                {
-                  ...nativeResizeOptions(orientedMetadata, resize),
-                  ...(encodeOptions.compressionLevel === undefined
-                    ? {}
-                    : { compressionLevel: encodeOptions.compressionLevel }),
-                  ...(encodeOptions.autoOrient === undefined
-                    ? {}
-                    : { autoOrient: encodeOptions.autoOrient }),
-                  ...(encodeOptions.signal === undefined ? {} : { signal: encodeOptions.signal }),
-                  metadata: normalizeMetadataPolicy(encodeOptions.metadata),
-                },
-                options,
-              ),
+              await externalToPng(backend, buffer, native, options),
               "png",
               "stripped",
             );

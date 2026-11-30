@@ -510,35 +510,6 @@ function readPngAlphaChannel(buffer: Buffer): boolean | null {
   return false;
 }
 
-function readWebpAlphaChannel(buffer: Buffer): boolean | null {
-  if (
-    buffer.length < 21 ||
-    buffer.toString("ascii", 0, 4) !== "RIFF" ||
-    buffer.toString("ascii", 8, 12) !== "WEBP"
-  ) {
-    return null;
-  }
-  const chunkType = buffer.toString("ascii", 12, 16);
-  if (chunkType === "VP8 ") {
-    return false;
-  }
-  if (chunkType === "VP8X") {
-    return (buffer[20] ?? 0) & 0x10 ? true : false;
-  }
-  if (chunkType === "VP8L") {
-    if (buffer.length < 25 || buffer[20] !== 0x2f) {
-      return null;
-    }
-    const bits =
-      buffer.readUInt8(21) |
-      (buffer.readUInt8(22) << 8) |
-      (buffer.readUInt8(23) << 16) |
-      (buffer.readUInt8(24) << 24);
-    return (bits >>> 28) & 1 ? true : false;
-  }
-  return null;
-}
-
 function readGifMetadata(buffer: Buffer): ImageMetadata | null {
   if (buffer.length < 10) {
     return null;
@@ -550,7 +521,7 @@ function readGifMetadata(buffer: Buffer): ImageMetadata | null {
   return normalizeMetadata(buffer.readUInt16LE(6), buffer.readUInt16LE(8));
 }
 
-function readWebpMetadata(buffer: Buffer): ImageMetadata | null {
+function readWebpProbe(buffer: Buffer): ImageProbe | null {
   if (
     buffer.length < 30 ||
     buffer.toString("ascii", 0, 4) !== "RIFF" ||
@@ -558,25 +529,33 @@ function readWebpMetadata(buffer: Buffer): ImageMetadata | null {
   ) {
     return null;
   }
-  const chunkType = buffer.toString("ascii", 12, 16);
-  if (chunkType === "VP8X") {
-    return normalizeMetadata(1 + buffer.readUIntLE(24, 3), 1 + buffer.readUIntLE(27, 3));
-  }
-  if (chunkType === "VP8 ") {
-    return normalizeMetadata(buffer.readUInt16LE(26) & 0x3fff, buffer.readUInt16LE(28) & 0x3fff);
-  }
-  if (chunkType === "VP8L") {
-    if (buffer.length < 25 || buffer[20] !== 0x2f) {
-      return null;
+  let width: number;
+  let height: number;
+  let hasAlpha: boolean;
+  switch (buffer.toString("ascii", 12, 16)) {
+    case "VP8X":
+      width = 1 + buffer.readUIntLE(24, 3);
+      height = 1 + buffer.readUIntLE(27, 3);
+      hasAlpha = (buffer.readUInt8(20) & 0x10) !== 0;
+      break;
+    case "VP8 ":
+      width = buffer.readUInt16LE(26) & 0x3fff;
+      height = buffer.readUInt16LE(28) & 0x3fff;
+      if (width === 0 || height === 0) return null;
+      hasAlpha = false;
+      break;
+    case "VP8L": {
+      if (buffer[20] !== 0x2f) return null;
+      const bits = buffer.readUInt32LE(21);
+      width = (bits & 0x3fff) + 1;
+      height = ((bits >>> 14) & 0x3fff) + 1;
+      hasAlpha = (bits & 0x10000000) !== 0;
+      break;
     }
-    const bits =
-      buffer.readUInt8(21) |
-      (buffer.readUInt8(22) << 8) |
-      (buffer.readUInt8(23) << 16) |
-      (buffer.readUInt8(24) << 24);
-    return normalizeMetadata((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1);
+    default:
+      return null;
   }
-  return null;
+  return { width, height, format: "webp", hasAlpha, orientation: null, bytes: buffer.length };
 }
 
 function readBmpMetadata(buffer: Buffer): ImageMetadata | null {
@@ -1061,16 +1040,8 @@ function probeBufferHeader(buffer: Buffer): ImageProbe | null {
   if (gif) {
     return { ...gif, format: "gif", hasAlpha: null, orientation: null, bytes: buffer.length };
   }
-  const webp = readWebpMetadata(buffer);
-  if (webp) {
-    return {
-      ...webp,
-      format: "webp",
-      hasAlpha: readWebpAlphaChannel(buffer),
-      orientation: null,
-      bytes: buffer.length,
-    };
-  }
+  const webp = readWebpProbe(buffer);
+  if (webp) return webp;
   const bmp = readBmpMetadata(buffer);
   if (bmp) {
     return { ...bmp, format: "bmp", hasAlpha: null, orientation: null, bytes: buffer.length };
@@ -1140,7 +1111,7 @@ function hasPhotonDecodableHeader(buffer: Buffer, operation: ImageOperation): bo
   return (
     readPngMetadata(buffer) !== null ||
     readGifMetadata(buffer) !== null ||
-    readWebpMetadata(buffer) !== null ||
+    readWebpProbe(buffer) !== null ||
     readJpegMetadata(buffer) !== null ||
     bmp === "photon"
   );

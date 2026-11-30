@@ -422,16 +422,17 @@ function readLargestIsoBmffImageMetadata(buffer) {
         ? findIsoBmffIspeMetadata(buffer, 0, buffer.length, 0)
         : null;
 }
-const EXIF_ORIENTATION_MATRICES = new Map([
-    ["1,0,0,1", 1],
-    ["-1,0,0,1", 2],
-    ["-1,0,0,-1", 3],
-    ["1,0,0,-1", 4],
-    ["0,1,1,0", 5],
-    ["0,-1,1,0", 6],
-    ["0,-1,-1,0", 7],
-    ["0,1,-1,0", 8],
-]);
+const EXIF_ORIENTATION_MATRICES = [
+    [1, 0, 0, 1],
+    [-1, 0, 0, 1],
+    [-1, 0, 0, -1],
+    [1, 0, 0, -1],
+    [0, 1, 1, 0],
+    [0, -1, 1, 0],
+    [0, -1, -1, 0],
+    [0, 1, -1, 0],
+];
+const EXIF_ORIENTATION_BY_MATRIX = new Map(EXIF_ORIENTATION_MATRICES.map((matrix, index) => [matrix.join(","), index + 1]));
 const HEIF_ROTATION_MATRICES = [
     [1, 0, 0, 1],
     [0, 1, -1, 0],
@@ -512,6 +513,9 @@ function readIsoBmffPropertyAssociations(buffer, box, primaryItemId) {
     }
     return propertyIndices;
 }
+function exifOrientationMatrix(orientation) {
+    return EXIF_ORIENTATION_MATRICES[(orientation ?? 1) - 1] ?? EXIF_ORIENTATION_MATRICES[0];
+}
 function multiplyOrientationMatrices(after, before) {
     return [
         after[0] * before[0] + after[1] * before[2],
@@ -586,7 +590,7 @@ function readIsoBmffPrimaryItemMetadata(buffer) {
     }
     return {
         metadata,
-        orientation: transformed ? (EXIF_ORIENTATION_MATRICES.get(matrix.join(",")) ?? null) : null,
+        orientation: transformed ? (EXIF_ORIENTATION_BY_MATRIX.get(matrix.join(",")) ?? null) : null,
     };
 }
 function readIsoBmffOrientation(buffer) {
@@ -830,48 +834,25 @@ function transformOrientation(rawPixels, width, height, orientation) {
     if (orientation === 1) {
         return { pixels: rawPixels, width, height };
     }
-    const swapsAxes = orientation === 5 || orientation === 6 || orientation === 7 || orientation === 8;
-    const outputWidth = swapsAxes ? height : width;
-    const outputHeight = swapsAxes ? width : height;
+    const [xx, xy, yx, yy] = exifOrientationMatrix(orientation);
+    const outputWidth = xx === 0 ? height : width;
+    const outputHeight = xx === 0 ? width : height;
     const out = new Uint8Array(outputWidth * outputHeight * 4);
+    // A negative axis starts at the far edge. Each source step then has a fixed byte stride.
+    const startX = xx < 0 || xy < 0 ? outputWidth - 1 : 0;
+    const startY = yx < 0 || yy < 0 ? outputHeight - 1 : 0;
+    const origin = (startY * outputWidth + startX) * 4;
+    const pixelStride = (yx * outputWidth + xx) * 4;
+    const rowStride = (yy * outputWidth + xy) * 4;
     for (let y = 0; y < height; y += 1) {
+        let targetOffset = origin + y * rowStride;
         for (let x = 0; x < width; x += 1) {
-            let targetX = x;
-            let targetY = y;
-            switch (orientation) {
-                case 2:
-                    targetX = width - 1 - x;
-                    break;
-                case 3:
-                    targetX = width - 1 - x;
-                    targetY = height - 1 - y;
-                    break;
-                case 4:
-                    targetY = height - 1 - y;
-                    break;
-                case 5:
-                    targetX = y;
-                    targetY = x;
-                    break;
-                case 6:
-                    targetX = height - 1 - y;
-                    targetY = x;
-                    break;
-                case 7:
-                    targetX = height - 1 - y;
-                    targetY = width - 1 - x;
-                    break;
-                case 8:
-                    targetX = y;
-                    targetY = width - 1 - x;
-                    break;
-            }
             const sourceOffset = (y * width + x) * 4;
-            const targetOffset = (targetY * outputWidth + targetX) * 4;
             out[targetOffset] = rawPixels[sourceOffset] ?? 0;
             out[targetOffset + 1] = rawPixels[sourceOffset + 1] ?? 0;
             out[targetOffset + 2] = rawPixels[sourceOffset + 2] ?? 0;
             out[targetOffset + 3] = rawPixels[sourceOffset + 3] ?? 255;
+            targetOffset += pixelStride;
         }
     }
     return { pixels: out, width: outputWidth, height: outputHeight };
@@ -1222,7 +1203,7 @@ function autoOrientedMetadata(buffer, metadata, autoOrient) {
         return { width: base.width, height: base.height };
     }
     const orientation = encodedPage ? encodedPage.orientation : readImageOrientation(buffer);
-    return orientation === 5 || orientation === 6 || orientation === 7 || orientation === 8
+    return exifOrientationMatrix(orientation)[0] === 0
         ? { width: base.height, height: base.width }
         : { width: base.width, height: base.height };
 }

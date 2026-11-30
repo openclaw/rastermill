@@ -15,39 +15,25 @@ const navSections = [
   ["Start", ["README.md", "configuration.md"]],
   ["API", ["probe.md", "transparency.md", "encode.md"]],
   ["Runtime", ["backends.md", "error-handling.md"]],
-];
-
-const pages = navSections
-  .flatMap(([, rels]) => rels)
-  .map((rel) => {
-    const source = path.join(docsDir, rel);
-    const markdown = fs.readFileSync(source, "utf8");
+].map(([name, rels]) => ({
+  name,
+  pages: rels.map((rel) => {
+    const markdown = fs.readFileSync(path.join(docsDir, rel), "utf8");
     const title = firstHeading(markdown) ?? titleize(path.basename(rel, ".md"));
-    return {
-      rel,
-      source,
-      markdown,
-      title,
-      outRel: rel === "README.md" ? "index.html" : rel.replace(/\.md$/, ".html"),
-    };
-  });
+    return { rel, markdown, title, section: name, outRel: outPathForMarkdown(rel) };
+  }),
+}));
 
-const pageByRel = new Map(pages.map((page) => [page.rel, page]));
-const orderedPages = navSections.flatMap(([, rels]) =>
-  rels.map((rel) => pageByRel.get(rel)).filter(Boolean),
-);
-
-for (const page of pages) {
+const pages = navSections.flatMap((section) => section.pages);
+for (const [index, page] of pages.entries()) {
   const headings = [];
   const html = markdownToHtml(page.markdown, page.rel, headings);
   const toc = tocFromHeadings(headings);
-  const index = orderedPages.findIndex((candidate) => candidate.rel === page.rel);
-  const prev = index > 0 ? orderedPages[index - 1] : null;
-  const next = index >= 0 && index < orderedPages.length - 1 ? orderedPages[index + 1] : null;
-  const sectionName = navSections.find(([, rels]) => rels.includes(page.rel))?.[0] ?? "Docs";
+  const prev = pages[index - 1];
+  const next = pages[index + 1];
   fs.writeFileSync(
     path.join(docsDir, page.outRel),
-    layout({ page, html, toc, prev, next, sectionName }),
+    layout({ page, html, toc, prev, next }),
     "utf8",
   );
 }
@@ -297,7 +283,7 @@ function tocFromHeadings(headings) {
     .join("")}</nav>`;
 }
 
-function layout({ page, html, toc, prev, next, sectionName }) {
+function layout({ page, html, toc, prev, next }) {
   const home = page.rel === "README.md";
   const title = home
     ? `${productName} — ${productTagline}`
@@ -345,7 +331,7 @@ function layout({ page, html, toc, prev, next, sectionName }) {
       <nav>${navHtml(page)}</nav>
     </aside>
     <main>
-      ${home ? homeHero() : standardHero(page, sectionName)}
+      ${home ? homeHero() : standardHero(page)}
       <div class="doc-grid${home ? " doc-grid-home" : ""}">
         <article class="${home ? "doc doc-home" : "doc"}">${html}${home ? "" : pageNavHtml(prev, next, page)}</article>${home ? "" : `\n        ${toc}`}
       </div>
@@ -375,10 +361,10 @@ function homeHero() {
       </header>`;
 }
 
-function standardHero(page, sectionName) {
+function standardHero(page) {
   return `<header class="hero">
         <div class="hero-text">
-          <p class="eyebrow">${escapeHtml(sectionName)}</p>
+          <p class="eyebrow">${escapeHtml(page.section)}</p>
           <h1>${escapeHtml(stripBackticks(page.title))}</h1>
         </div>
         <div class="hero-meta">
@@ -391,12 +377,11 @@ function standardHero(page, sectionName) {
 function navHtml(currentPage) {
   return navSections
     .map(
-      ([section, rels]) =>
-        `<section><h2>${escapeHtml(section)}</h2>${rels
-          .map((rel) => {
-            const page = pageByRel.get(rel);
-            const active = page?.rel === currentPage.rel ? " active" : "";
-            return `<a class="nav-link${active}" href="${pageHref(rel, currentPage.rel)}">${escapeHtml(navTitle(page))}</a>`;
+      ({ name, pages }) =>
+        `<section><h2>${escapeHtml(name)}</h2>${pages
+          .map((page) => {
+            const active = page === currentPage ? " active" : "";
+            return `<a class="nav-link${active}" href="${pageHref(page.rel, currentPage.rel)}">${escapeHtml(navTitle(page))}</a>`;
           })
           .join("")}</section>`,
     )
@@ -404,7 +389,6 @@ function navHtml(currentPage) {
 }
 
 function navTitle(page) {
-  if (!page) return "";
   if (page.rel === "README.md") return "Overview";
   return stripBackticks(page.title);
 }
@@ -429,7 +413,7 @@ function llmsTxt() {
     productDescription,
     "",
     "Canonical documentation:",
-    ...orderedPages.map((page) => `- ${navTitle(page)}: ${canonicalUrl(page)}`),
+    ...pages.map((page) => `- ${navTitle(page)}: ${canonicalUrl(page)}`),
     "",
     "Install:",
     "- npm install rastermill",

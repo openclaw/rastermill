@@ -2111,12 +2111,15 @@ describe("Rastermill", () => {
     },
   );
 
-  it("surfaces undecodable bytes emitted by external encoders", async () => {
+  it.each([
+    ["unrecognized bytes", Buffer.from("not-a-jpeg")],
+    ["a PNG", rgbaImage(4, 4)],
+  ] as const)("rejects %s emitted by an external JPEG encoder", async (_label, output) => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), "rastermill-bad-output-"));
     try {
       const script = path.join(tmp, "magick.js");
       await writeImageToolScript(script, path.join(tmp, "args.jsonl"), {
-        jpeg: Buffer.from("not-a-jpeg"),
+        jpeg: output,
       });
       const rastermill = createRastermill({
         execution: "external",
@@ -2594,14 +2597,14 @@ describe("Rastermill", () => {
       const tempRoot = await mkdtemp(path.join(tmp, "secure-root-"));
       const log = path.join(tmp, "args.json");
       const script = path.join(tmp, "magick.js");
-      const outputPng = rgbaImage(4, 4).toString("base64");
+      const outputJpeg = jpegWithAppMetadata(4, 4).toString("base64");
       await writeFile(
         script,
         [
           "#!/usr/bin/env node",
           "const fs = require('node:fs');",
           `fs.writeFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)));`,
-          `fs.writeFileSync(process.argv.at(-1), Buffer.from(${JSON.stringify(outputPng)}, 'base64'));`,
+          `fs.writeFileSync(process.argv.at(-1), Buffer.from(${JSON.stringify(outputJpeg)}, 'base64'));`,
         ].join("\n"),
         "utf8",
       );

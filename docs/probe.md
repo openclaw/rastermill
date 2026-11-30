@@ -25,9 +25,9 @@ type ImageProbe = {
 };
 ```
 
-- `hasAlpha` is definitive for PNG (and WebP `VP8X`) and `false` for JPEG. For
-  formats where the header doesn't carry it (`gif`, `bmp`, `tiff`, `heif`,
-  `avif`), it is `null`.
+- `hasAlpha` is `false` for JPEG and simple lossy WebP. For PNG, lossless
+  WebP (`VP8L`), and extended WebP (`VP8X`), it reports the header's alpha
+  hint. For GIF, BMP, TIFF, HEIF, and AVIF, it is `null`.
 - `orientation` reports JPEG EXIF and TIFF orientation tags, or the equivalent
   HEIF/AVIF primary-image transform, when present.
 - For linked TIFF pages, dimensions and orientation describe the largest page.

@@ -531,7 +531,7 @@ function readWebpProbe(buffer: Buffer): ImageProbe | null {
   }
   let width: number;
   let height: number;
-  let hasAlpha: boolean | null;
+  let hasAlpha: boolean;
   switch (buffer.toString("ascii", 12, 16)) {
     case "VP8X":
       width = 1 + buffer.readUIntLE(24, 3);
@@ -542,7 +542,7 @@ function readWebpProbe(buffer: Buffer): ImageProbe | null {
       width = buffer.readUInt16LE(26) & 0x3fff;
       height = buffer.readUInt16LE(28) & 0x3fff;
       if (width === 0 || height === 0) return null;
-      hasAlpha = null;
+      hasAlpha = false;
       break;
     case "VP8L": {
       if (buffer[20] !== 0x2f) return null;

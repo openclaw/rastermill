@@ -168,7 +168,7 @@ function readPngMetadata(buffer) {
     return normalizeMetadata(buffer.readUInt32BE(16), buffer.readUInt32BE(20));
 }
 function readPngAlphaChannel(buffer) {
-    if (buffer.length < 29 || readPngMetadata(buffer) === null) {
+    if (buffer.length < 29) {
         return null;
     }
     const colorType = buffer[25];
@@ -719,18 +719,15 @@ function readBmpEncodeDisposition(buffer) {
     const payloadEnd = dataOffset + (imageSize || fileSize - dataOffset);
     return payloadEnd <= fileSize ? buffer.subarray(dataOffset, payloadEnd) : "invalid";
 }
-function hasPhotonDecodableHeader(buffer, operation) {
-    const bmp = operation === "encode" ? readBmpEncodeDisposition(buffer) : null;
-    return (readPngMetadata(buffer) !== null ||
-        readGifMetadata(buffer) !== null ||
-        readWebpProbe(buffer) !== null ||
-        readJpegMetadata(buffer) !== null ||
-        bmp === "photon");
-}
-function assertPhotonDecodableHeader(buffer, operation) {
-    if (!hasPhotonDecodableHeader(buffer, operation)) {
-        throw new RastermillUnavailableError(operation, "Photon cannot decode this image format");
-    }
+function assertPhotonDecodableHeader(buffer, format, operation) {
+    if (format === "png" || format === "gif" || format === "webp" || format === "jpeg")
+        return;
+    if (operation === "encode" && readBmpEncodeDisposition(buffer) === "photon")
+        return;
+    // A container can take precedence over a JPEG in the metadata probe.
+    if (readJpegMetadata(buffer))
+        return;
+    throw new RastermillUnavailableError(operation, "Photon cannot decode this image format");
 }
 function validatePixelBudget(meta, maxInputPixels) {
     if (meta.width > Math.floor(maxInputPixels / meta.height)) {
@@ -1014,8 +1011,8 @@ function decodeGrayscaleAlphaPng(buffer) {
     return { pixels, width, height };
 }
 async function loadOrientedPhotonImage(buffer, maxInputPixels, autoOrient = true, operation = "encode") {
-    assertHeaderPixelBudget(buffer, maxInputPixels);
-    assertPhotonDecodableHeader(buffer, operation);
+    const header = assertHeaderPixelBudget(buffer, maxInputPixels);
+    assertPhotonDecodableHeader(buffer, header.format, operation);
     let photon = await loadPhoton();
     let decoded;
     try {

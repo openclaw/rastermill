@@ -400,6 +400,28 @@ function bmpHeader(width: number, height: number): Buffer {
   return buffer;
 }
 
+function bmpInfoImage(
+  width: number,
+  height: number,
+  bitCount: number,
+  compression: number,
+  payload: Buffer,
+): Buffer {
+  const buffer = Buffer.alloc(54 + payload.length);
+  buffer.write("BM", 0, "ascii");
+  buffer.writeUInt32LE(buffer.length, 2);
+  buffer.writeUInt32LE(54, 10);
+  buffer.writeUInt32LE(40, 14);
+  buffer.writeInt32LE(width, 18);
+  buffer.writeInt32LE(height, 22);
+  buffer.writeUInt16LE(1, 26);
+  buffer.writeUInt16LE(bitCount, 28);
+  buffer.writeUInt32LE(compression, 30);
+  buffer.writeUInt32LE(payload.length, 34);
+  payload.copy(buffer, 54);
+  return buffer;
+}
+
 function bmpImage(width: number, height: number): Buffer {
   const rowBytes = Math.ceil((width * 3) / 4) * 4;
   const pixels = Buffer.alloc(rowBytes * height);
@@ -411,18 +433,7 @@ function bmpImage(width: number, height: number): Buffer {
       pixels[offset + 2] = 0xc0;
     }
   }
-  const buffer = Buffer.alloc(54 + pixels.length);
-  buffer.write("BM", 0, "ascii");
-  buffer.writeUInt32LE(buffer.length, 2);
-  buffer.writeUInt32LE(54, 10);
-  buffer.writeUInt32LE(40, 14);
-  buffer.writeInt32LE(width, 18);
-  buffer.writeInt32LE(height, 22);
-  buffer.writeUInt16LE(1, 26);
-  buffer.writeUInt16LE(24, 28);
-  buffer.writeUInt32LE(pixels.length, 34);
-  pixels.copy(buffer, 54);
-  return buffer;
+  return bmpInfoImage(width, height, 24, 0, pixels);
 }
 
 function bmpHeaderWithDibSize(size: number): Buffer {
@@ -458,34 +469,11 @@ function bmpCoreImage(width: number, height: number): Buffer {
 }
 
 function embeddedBmp(compression: 4 | 5, width: number, height: number, payload: Buffer) {
-  const buffer = Buffer.alloc(54 + payload.length);
-  buffer.write("BM", 0, "ascii");
-  buffer.writeUInt32LE(buffer.length, 2);
-  buffer.writeUInt32LE(54, 10);
-  buffer.writeUInt32LE(40, 14);
-  buffer.writeInt32LE(width, 18);
-  buffer.writeInt32LE(height, 22);
-  buffer.writeUInt16LE(1, 26);
-  buffer.writeUInt32LE(compression, 30);
-  buffer.writeUInt32LE(payload.length, 34);
-  payload.copy(buffer, 54);
-  return buffer;
+  return bmpInfoImage(width, height, 0, compression, payload);
 }
 
 function unsupportedBmp(compression: 6 | 11 | 12 | 13, payload: Buffer, bitCount: 4 | 8 | 16 | 32) {
-  const buffer = Buffer.alloc(54 + payload.length);
-  buffer.write("BM", 0, "ascii");
-  buffer.writeUInt32LE(buffer.length, 2);
-  buffer.writeUInt32LE(54, 10);
-  buffer.writeUInt32LE(40, 14);
-  buffer.writeInt32LE(2, 18);
-  buffer.writeInt32LE(2, 22);
-  buffer.writeUInt16LE(1, 26);
-  buffer.writeUInt16LE(bitCount, 28);
-  buffer.writeUInt32LE(compression, 30);
-  buffer.writeUInt32LE(payload.length, 34);
-  payload.copy(buffer, 54);
-  return buffer;
+  return bmpInfoImage(2, 2, bitCount, compression, payload);
 }
 
 function grayscaleAlphaPng(width: number, height: number, alpha = 128): Buffer {

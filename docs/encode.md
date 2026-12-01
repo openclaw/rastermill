@@ -142,9 +142,14 @@ even when `chosen.transparency` is `"flattened"`.
 ## Byte Budgets
 
 Add `maxBytes` to budget the raw output bytes, or `maxBase64Bytes` to budget the
-base64 payload length that messaging/model APIs often enforce. Rastermill
-searches output settings until the result fits, or returns the smallest
-candidate with `withinBudget: false`:
+base64 payload length that messaging/model APIs often enforce. For a given
+format, Rastermill returns the first candidate that fits. If none fits, it
+returns the smallest candidate for that format with `withinBudget: false`.
+
+When Rastermill detects transparent pixels, `transparency: "auto"` and
+`"prefer"` try the opaque format if the transparent format exceeds the
+budget. Rastermill returns the opaque result even if it is larger. Use
+`transparency: "preserve"` to keep the transparent result.
 
 ```ts
 const out = await rastermill.encode(input, {

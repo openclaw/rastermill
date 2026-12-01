@@ -153,7 +153,8 @@
 </ul>
 <p>For output with no alpha channel, use the default <code>opaque: { format: &quot;jpeg&quot; }</code>. If you select PNG or WebP for <code>opaque</code>, transparent pixels can survive encoding even when <code>chosen.transparency</code> is <code>&quot;flattened&quot;</code>.</p>
 <h2 id="byte-budgets"><a class="anchor" href="#byte-budgets" aria-label="Anchor link">#</a>Byte Budgets</h2>
-<p>Add <code>maxBytes</code> to budget the raw output bytes, or <code>maxBase64Bytes</code> to budget the base64 payload length that messaging/model APIs often enforce. Rastermill searches output settings until the result fits, or returns the smallest candidate with <code>withinBudget: false</code>:</p>
+<p>Add <code>maxBytes</code> to budget the raw output bytes, or <code>maxBase64Bytes</code> to budget the base64 payload length that messaging/model APIs often enforce. For a given format, Rastermill returns the first candidate that fits. If none fits, it returns the smallest candidate for that format with <code>withinBudget: false</code>.</p>
+<p>When Rastermill detects transparent pixels, <code>transparency: &quot;auto&quot;</code> and <code>&quot;prefer&quot;</code> try the opaque format if the transparent format exceeds the budget. Rastermill returns the opaque result even if it is larger. Use <code>transparency: &quot;preserve&quot;</code> to keep the transparent result.</p>
 <pre><code class="language-ts"><span class="hl-k">const</span> out = <span class="hl-k">await</span> rastermill.encode(input, {
   format: <span class="hl-s">&quot;jpeg&quot;</span>,
   maxBytes: 500_000,

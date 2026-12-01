@@ -2644,25 +2644,16 @@ function resizeForSearchMaxSide(
   };
 }
 
-function searchResizeMaxSide(
-  resize: ResizeOptions | undefined,
-  metadata: ImageMetadata,
-): number | undefined {
-  if (!resize) {
-    return undefined;
-  }
-  const target = finalDimensions(metadata, normalizeResizeOptions(resize, metadata));
-  return Math.max(target.width, target.height);
-}
-
 function defaultSearchMaxSides(
   resize: ResizeOptions | undefined,
   metadata: ImageMetadata,
 ): number[] {
-  const resizeMaxSide = searchResizeMaxSide(resize, metadata);
-  if (resizeMaxSide === undefined) {
-    return [...DEFAULT_SEARCH_SIDES];
-  }
+  const normalized = normalizeResizeOptions(
+    resize ?? { maxSide: DEFAULT_SEARCH_SIDES[0] },
+    metadata,
+  );
+  const target = finalDimensions(metadata, normalized);
+  const resizeMaxSide = Math.max(target.width, target.height);
   const fractions = [0.75, 0.5, 0.375, 0.25, 0.1875, 0.125];
   const candidates = [
     resizeMaxSide,

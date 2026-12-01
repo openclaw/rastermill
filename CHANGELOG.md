@@ -10,6 +10,7 @@
 - Update the Vite 7 test dependency to 7.3.8.
 - Pin the reusable npm release workflow so retries find existing drafts and validate every release/asset listing page before writing.
 - Reduce memory allocations during encoding by reusing the input snapshot across format selection and byte-budget attempts.
+- Clarify which format automatic encoding returns when neither format fits the byte budget.
 
 ## 0.4.1 - 2026-10-23
 

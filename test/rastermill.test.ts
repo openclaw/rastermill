@@ -1589,22 +1589,24 @@ describe("Rastermill", () => {
     expect(result.resized).toBe(true);
   });
 
-  it("derives byte-budget search sides from small dimension limits", async () => {
-    const rastermill = createRastermill();
+  it.each([undefined, 160])(
+    "shrinks a small input to its byte budget (maxWidth=%s)",
+    async (maxWidth) => {
+      const rastermill = createRastermill();
+      const result = await rastermill.encode(gradientRgbaImage(200, 100), {
+        format: "auto",
+        ...(maxWidth === undefined ? {} : { limits: { maxWidth } }),
+        opaque: { format: "jpeg" },
+        transparency: "flatten",
+        maxBytes: 800,
+      });
 
-    const result = await rastermill.encode(gradientRgbaImage(200, 100), {
-      format: "auto",
-      limits: { maxWidth: 160 },
-      opaque: { format: "jpeg" },
-      transparency: "flatten",
-      maxBytes: 800,
-    });
-
-    expect(result.withinBudget).toBe(true);
-    expect(result.bytes).toBeLessThanOrEqual(800);
-    expect(result.width).toBeLessThan(160);
-    expect(result.chosen.maxSide).toBeLessThan(160);
-  });
+      expect(result.withinBudget).toBe(true);
+      expect(result.bytes).toBeLessThanOrEqual(800);
+      expect(result.width).toBeLessThan(maxWidth ?? 200);
+      expect(result.chosen.maxSide).toBeLessThan(maxWidth ?? 200);
+    },
+  );
 
   it("does not treat a width-only resize as the byte-search max side", async () => {
     const rastermill = createRastermill();

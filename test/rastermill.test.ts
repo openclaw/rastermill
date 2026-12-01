@@ -238,28 +238,36 @@ function addExifOrientation(
   return Buffer.concat([jpeg.subarray(0, 2), app1, app1Payload, jpeg.subarray(2)]);
 }
 
-async function writeImageToolScript(
-  script: string,
-  log: string,
+async function withImageTool(
+  name: string,
   outputs: { jpeg?: Buffer; png?: Buffer; webp?: Buffer },
+  run: (script: string, log: string) => Promise<void>,
 ): Promise<void> {
-  await writeFile(
-    script,
-    [
-      "#!/usr/bin/env node",
-      "const fs = require('node:fs');",
-      "const args = process.argv.slice(2);",
-      `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');`,
-      "const output = args.at(-1);",
-      `const jpeg = ${JSON.stringify(outputs.jpeg?.toString("base64") ?? "")};`,
-      `const png = ${JSON.stringify(outputs.png?.toString("base64") ?? "")};`,
-      `const webp = ${JSON.stringify(outputs.webp?.toString("base64") ?? "")};`,
-      "const payload = output.endsWith('.webp') ? webp : output.endsWith('.png') ? png : jpeg;",
-      "fs.writeFileSync(output, Buffer.from(payload, 'base64'));",
-    ].join("\n"),
-    "utf8",
-  );
-  await chmod(script, 0o755);
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "rastermill-tool-"));
+  try {
+    const script = path.join(tmp, `${name}.js`);
+    const log = path.join(tmp, "args.jsonl");
+    await writeFile(
+      script,
+      [
+        "#!/usr/bin/env node",
+        "const fs = require('node:fs');",
+        "const args = process.argv.slice(2);",
+        `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');`,
+        "const output = args.at(-1);",
+        `const jpeg = ${JSON.stringify(outputs.jpeg?.toString("base64") ?? "")};`,
+        `const png = ${JSON.stringify(outputs.png?.toString("base64") ?? "")};`,
+        `const webp = ${JSON.stringify(outputs.webp?.toString("base64") ?? "")};`,
+        "const payload = output.endsWith('.webp') ? webp : output.endsWith('.png') ? png : jpeg;",
+        "fs.writeFileSync(output, Buffer.from(payload, 'base64'));",
+      ].join("\n"),
+      "utf8",
+    );
+    await chmod(script, 0o755);
+    await run(script, log);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
 }
 
 async function writeHostCommand(tmp: string, name: string, lines: string[]): Promise<string> {
@@ -1107,12 +1115,7 @@ describe("Rastermill", () => {
       },
       () => ({ PhotonImage: {} }),
     ];
-    const tmp = await mkdtemp(path.join(os.tmpdir(), "rastermill-embedded-bmp-fallback-"));
-    try {
-      const log = path.join(tmp, "args.jsonl");
-      const script = path.join(tmp, "magick.js");
-      await writeImageToolScript(script, log, { png: rgbaImage(2, 2) });
-
+    await withImageTool("magick", { png: rgbaImage(2, 2) }, async (script, log) => {
       for (const unavailablePhotonFactory of unavailablePhotonFactories) {
         vi.resetModules();
         vi.doMock("@silvia-odwyer/photon-node", unavailablePhotonFactory);
@@ -1130,9 +1133,7 @@ describe("Rastermill", () => {
       }
 
       expect((await readFile(log, "utf8")).trim().split("\n")).toHaveLength(4);
-    } finally {
-      await rm(tmp, { recursive: true, force: true });
-    }
+    });
   });
 
   it("keeps embedded BMP preflight inside the process for internal execution", async () => {
@@ -1822,59 +1823,51 @@ describe("Rastermill", () => {
   });
 
   it("routes resized JPEG and WebP work through ffmpeg when earlier native tools are missing", async () => {
-    const tmp = await mkdtemp(path.join(os.tmpdir(), "rastermill-ffmpeg-"));
-    try {
-      const log = path.join(tmp, "args.jsonl");
-      const script = path.join(tmp, "ffmpeg.js");
-      await writeImageToolScript(script, log, {
+    await withImageTool(
+      "ffmpeg",
+      {
         jpeg: jpegWithAppMetadata(4, 2),
         webp: losslessWebpHeader(4, 2, false),
-      });
-      const rastermill = createRastermill({
-        execution: "external",
-        commandResolver: (command) => (command === "ffmpeg" ? script : null),
-      });
+      },
+      async (script, log) => {
+        const rastermill = createRastermill({
+          execution: "external",
+          commandResolver: (command) => (command === "ffmpeg" ? script : null),
+        });
 
-      const jpeg = await rastermill.encode(rgbaImage(8, 4), {
-        format: "jpeg",
-        resize: { maxSide: 4 },
-        quality: 70,
-      });
-      const webp = await rastermill.encode(rgbaImage(8, 4), {
-        format: "webp",
-        resize: { maxSide: 4 },
-        quality: 60,
-      });
-      await rastermill.encode(heifLikeImage({ width: 4, height: 2 }), { format: "jpeg" });
+        const jpeg = await rastermill.encode(rgbaImage(8, 4), {
+          format: "jpeg",
+          resize: { maxSide: 4 },
+          quality: 70,
+        });
+        const webp = await rastermill.encode(rgbaImage(8, 4), {
+          format: "webp",
+          resize: { maxSide: 4 },
+          quality: 60,
+        });
+        await rastermill.encode(heifLikeImage({ width: 4, height: 2 }), { format: "jpeg" });
 
-      expect(jpeg).toMatchObject({ format: "jpeg", width: 4, height: 2 });
-      expect(webp).toMatchObject({ format: "webp", width: 4, height: 2 });
-      const invocations = (await readFile(log, "utf8"))
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line) as string[]);
-      expect(invocations).toHaveLength(3);
-      expect(invocations[0]).toContain("-q:v");
-      expect(invocations[0]).toContain("-map_metadata");
-      expect(invocations[0]).toContain("-nostdin");
-      expect(invocations[1]).toContain("-quality");
-      expect(invocations[1]).toContain("60");
-      expect(invocations[1]).toContain("-nostdin");
-      expect(invocations[2]).toContain("-nostdin");
-      expect(invocations[2]).not.toContain("-vf");
-    } finally {
-      await rm(tmp, { recursive: true, force: true });
-    }
+        expect(jpeg).toMatchObject({ format: "jpeg", width: 4, height: 2 });
+        expect(webp).toMatchObject({ format: "webp", width: 4, height: 2 });
+        const invocations = (await readFile(log, "utf8"))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as string[]);
+        expect(invocations).toHaveLength(3);
+        expect(invocations[0]).toContain("-q:v");
+        expect(invocations[0]).toContain("-map_metadata");
+        expect(invocations[0]).toContain("-nostdin");
+        expect(invocations[1]).toContain("-quality");
+        expect(invocations[1]).toContain("60");
+        expect(invocations[1]).toContain("-nostdin");
+        expect(invocations[2]).toContain("-nostdin");
+        expect(invocations[2]).not.toContain("-vf");
+      },
+    );
   });
 
   it("converts external-only formats to JPEG without a resize request", async () => {
-    const tmp = await mkdtemp(path.join(os.tmpdir(), "rastermill-convert-jpeg-"));
-    try {
-      const log = path.join(tmp, "args.jsonl");
-      const script = path.join(tmp, "magick.js");
-      await writeImageToolScript(script, log, {
-        jpeg: jpegWithAppMetadata(9, 7),
-      });
+    await withImageTool("magick", { jpeg: jpegWithAppMetadata(9, 7) }, async (script, log) => {
       const rastermill = createRastermill({
         execution: "external",
         commandResolver: (command) => (command === "magick" ? script : null),
@@ -1891,9 +1884,7 @@ describe("Rastermill", () => {
       expect(args).toContain("-quality");
       expect(args).toContain("91");
       expect(args).not.toContain("-resize");
-    } finally {
-      await rm(tmp, { recursive: true, force: true });
-    }
+    });
   });
 
   it.runIf(process.platform !== "win32")(
@@ -2086,13 +2077,7 @@ describe("Rastermill", () => {
   it.runIf(process.platform !== "win32")(
     "falls back to legacy ImageMagick convert when magick is unavailable",
     async () => {
-      const tmp = await mkdtemp(path.join(os.tmpdir(), "rastermill-legacy-convert-"));
-      try {
-        const log = path.join(tmp, "args.jsonl");
-        const script = path.join(tmp, "convert.js");
-        await writeImageToolScript(script, log, {
-          jpeg: jpegWithAppMetadata(7, 5),
-        });
+      await withImageTool("convert", { jpeg: jpegWithAppMetadata(7, 5) }, async (script, log) => {
         const rastermill = createRastermill({
           execution: "external",
           commandResolver: (command) => (command === "convert" ? script : null),
@@ -2108,9 +2093,7 @@ describe("Rastermill", () => {
         expect(args[0]).toContain("in.img[0]");
         expect(args).toContain("-quality");
         expect(args).toContain("77");
-      } finally {
-        await rm(tmp, { recursive: true, force: true });
-      }
+      });
     },
   );
 
@@ -2118,12 +2101,7 @@ describe("Rastermill", () => {
     ["unrecognized bytes", Buffer.from("not-a-jpeg")],
     ["a PNG", rgbaImage(4, 4)],
   ] as const)("rejects %s emitted by an external JPEG encoder", async (_label, output) => {
-    const tmp = await mkdtemp(path.join(os.tmpdir(), "rastermill-bad-output-"));
-    try {
-      const script = path.join(tmp, "magick.js");
-      await writeImageToolScript(script, path.join(tmp, "args.jsonl"), {
-        jpeg: output,
-      });
+    await withImageTool("magick", { jpeg: output }, async (script) => {
       const rastermill = createRastermill({
         execution: "external",
         commandResolver: (command) => (command === "magick" ? script : null),
@@ -2134,19 +2112,11 @@ describe("Rastermill", () => {
       ).rejects.toMatchObject({
         code: "RASTERMILL_UNDECODABLE",
       });
-    } finally {
-      await rm(tmp, { recursive: true, force: true });
-    }
+    });
   });
 
   it("passes PNG compression to ImageMagick external encoding", async () => {
-    const tmp = await mkdtemp(path.join(os.tmpdir(), "rastermill-png-magick-"));
-    try {
-      const log = path.join(tmp, "args.jsonl");
-      const script = path.join(tmp, "magick.js");
-      await writeImageToolScript(script, log, {
-        png: rgbaImage(3, 3),
-      });
+    await withImageTool("magick", { png: rgbaImage(3, 3) }, async (script, log) => {
       const rastermill = createRastermill({
         execution: "external",
         commandResolver: (command) => (command === "magick" ? script : null),
@@ -2163,21 +2133,13 @@ describe("Rastermill", () => {
       const args = JSON.parse((await readFile(log, "utf8")).trim()) as string[];
       expect(args).toContain("png:compression-level=2");
       expect(args).not.toContain("-auto-orient");
-    } finally {
-      await rm(tmp, { recursive: true, force: true });
-    }
+    });
   });
 
   it.runIf(process.platform === "darwin")(
     "uses sips geometry for external JPEG cover resize",
     async () => {
-      const tmp = await mkdtemp(path.join(os.tmpdir(), "rastermill-sips-"));
-      try {
-        const log = path.join(tmp, "args.jsonl");
-        const script = path.join(tmp, "sips.js");
-        await writeImageToolScript(script, log, {
-          jpeg: jpegWithAppMetadata(5, 5),
-        });
+      await withImageTool("sips", { jpeg: jpegWithAppMetadata(5, 5) }, async (script, log) => {
         const rastermill = createRastermill({
           execution: "external",
           commandResolver: (command) => (command === "sips" ? script : null),
@@ -2192,22 +2154,14 @@ describe("Rastermill", () => {
         const args = JSON.parse((await readFile(log, "utf8")).trim()) as string[];
         expect(args).toContain("--cropToHeightWidth");
         expect(args).toContain("--out");
-      } finally {
-        await rm(tmp, { recursive: true, force: true });
-      }
+      });
     },
   );
 
   it.runIf(process.platform === "darwin")(
     "applies EXIF orientation before sips encoding",
     async () => {
-      const tmp = await mkdtemp(path.join(os.tmpdir(), "rastermill-sips-orient-"));
-      try {
-        const log = path.join(tmp, "args.jsonl");
-        const script = path.join(tmp, "sips.js");
-        await writeImageToolScript(script, log, {
-          jpeg: jpegWithAppMetadata(2, 4),
-        });
+      await withImageTool("sips", { jpeg: jpegWithAppMetadata(2, 4) }, async (script, log) => {
         const rastermill = createRastermill({
           execution: "external",
           commandResolver: (command) => (command === "sips" ? script : null),
@@ -2225,22 +2179,14 @@ describe("Rastermill", () => {
         expect(invocations[0]).toEqual(expect.arrayContaining(["-r", "90", "--out"]));
         expect(invocations[1]).toEqual(expect.arrayContaining(["-s", "format", "jpeg"]));
         expect(invocations[1]).not.toContain("-z");
-      } finally {
-        await rm(tmp, { recursive: true, force: true });
-      }
+      });
     },
   );
 
   it.runIf(process.platform === "darwin")(
     "applies HEIF irot orientation before sips encoding",
     async () => {
-      const tmp = await mkdtemp(path.join(os.tmpdir(), "rastermill-sips-heif-orient-"));
-      try {
-        const log = path.join(tmp, "args.jsonl");
-        const script = path.join(tmp, "sips.js");
-        await writeImageToolScript(script, log, {
-          jpeg: jpegWithAppMetadata(2, 4),
-        });
+      await withImageTool("sips", { jpeg: jpegWithAppMetadata(2, 4) }, async (script, log) => {
         const rastermill = createRastermill({
           execution: "external",
           commandResolver: (command) => (command === "sips" ? script : null),
@@ -2259,20 +2205,12 @@ describe("Rastermill", () => {
           .map((line) => JSON.parse(line) as string[]);
         expect(invocations[0]).toEqual(expect.arrayContaining(["-r", "90", "--out"]));
         expect(invocations[1]).toEqual(expect.arrayContaining(["-s", "format", "jpeg"]));
-      } finally {
-        await rm(tmp, { recursive: true, force: true });
-      }
+      });
     },
   );
 
   it("uses GraphicsMagick argument shape for external PNG encoding", async () => {
-    const tmp = await mkdtemp(path.join(os.tmpdir(), "rastermill-png-gm-"));
-    try {
-      const log = path.join(tmp, "args.jsonl");
-      const script = path.join(tmp, "gm.js");
-      await writeImageToolScript(script, log, {
-        png: rgbaImage(2, 2),
-      });
+    await withImageTool("gm", { png: rgbaImage(2, 2) }, async (script, log) => {
       const rastermill = createRastermill({
         execution: "external",
         commandResolver: (command) => (command === "gm" ? script : null),
@@ -2288,9 +2226,7 @@ describe("Rastermill", () => {
       expect(args[0]).toBe("convert");
       expect(args).toContain("-strip");
       expect(args).not.toContain("-define");
-    } finally {
-      await rm(tmp, { recursive: true, force: true });
-    }
+    });
   });
 
   it("searches quality when encoding WebP within a byte budget", async () => {
@@ -2377,11 +2313,7 @@ describe("Rastermill", () => {
   });
 
   it("rejects cancellation during budget search instead of returning an earlier candidate", async () => {
-    const tmp = await mkdtemp(path.join(os.tmpdir(), "rastermill-abort-budget-"));
-    try {
-      const script = path.join(tmp, "magick.js");
-      const log = path.join(tmp, "args.jsonl");
-      await writeImageToolScript(script, log, { png: rgbaImage(4, 4) });
+    await withImageTool("magick", { png: rgbaImage(4, 4) }, async (script, log) => {
       const controller = new AbortController();
       const reason = new Error("Encoding cancelled");
       let attempts = 0;
@@ -2405,9 +2337,7 @@ describe("Rastermill", () => {
       ).rejects.toBe(reason);
       expect(attempts).toBe(2);
       expect((await readFile(log, "utf8")).trim().split("\n")).toHaveLength(1);
-    } finally {
-      await rm(tmp, { recursive: true, force: true });
-    }
+    });
   });
 
   it("rethrows the first byte-budget encode error when no candidate succeeds", async () => {

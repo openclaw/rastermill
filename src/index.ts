@@ -2041,17 +2041,7 @@ async function runTool(
   signal?.throwIfAborted();
 }
 
-function convertToolArgs(
-  tool: Extract<ExternalImageTool, { flavor: "magick" | "convert" | "gm" }>,
-  args: string[],
-): string[] {
-  return tool.flavor === "gm" ? ["convert", ...args] : args;
-}
-
-function firstImageScene(
-  _tool: Extract<ExternalImageTool, { flavor: "magick" | "convert" | "gm" }>,
-  input: string,
-): string {
+function firstImageScene(input: string): string {
   return `${input}[0]`;
 }
 
@@ -2061,14 +2051,7 @@ async function runConvertTool(
   options: ResolvedOptions,
   signal?: AbortSignal,
 ): Promise<void> {
-  await runTool(tool.command, convertToolArgs(tool, args), options, signal);
-}
-
-function buildConvertResizeGeometry(target: ImageMetadata, fit: ResizeFit): string {
-  if (fit === "cover") {
-    return `${target.width}x${target.height}^`;
-  }
-  return `${target.width}x${target.height}!`;
+  await runTool(tool.command, tool.flavor === "gm" ? ["convert", ...args] : args, options, signal);
 }
 
 function buildFfmpegResizeFilter(target: ImageMetadata, fit: ResizeFit): string {
@@ -2079,29 +2062,15 @@ function buildFfmpegResizeFilter(target: ImageMetadata, fit: ResizeFit): string 
 }
 
 function convertResizeArgs(native: NativeEncodeOptions): string[] {
+  const size = `${native.target.width}x${native.target.height}`;
   if (native.fit === "cover") {
-    return [
-      "-resize",
-      buildConvertResizeGeometry(native.target, native.fit),
-      "-gravity",
-      "center",
-      "-extent",
-      `${native.target.width}x${native.target.height}`,
-    ];
+    return ["-resize", `${size}^`, "-gravity", "center", "-extent", size];
   }
-  return ["-resize", buildConvertResizeGeometry(native.target, native.fit)];
+  return ["-resize", `${size}!`];
 }
 
 function convertStripArgs(): string[] {
   return ["-strip"];
-}
-
-function ffmpegCommonArgs(): string[] {
-  return ["-nostdin", "-y"];
-}
-
-function ffmpegStripArgs(): string[] {
-  return ["-map_metadata", "-1"];
 }
 
 function ffmpegTransformArgs(buffer: Buffer, native: NativeEncodeOptions, resize: boolean) {
@@ -2392,7 +2361,7 @@ async function externalToPng(
   return await withImageTemp(options, async (workspace) => {
     const input = await workspace.write("in.img", buffer);
     const output = workspace.path("out.png");
-    const args = [firstImageScene(tool, input), ...convertResizeArgs(native)];
+    const args = [firstImageScene(input), ...convertResizeArgs(native)];
     if (native.autoOrient !== false) {
       args.splice(1, 0, "-auto-orient");
     }
@@ -2442,11 +2411,13 @@ async function encodeLossyWithTool(
       await runTool(
         tool.command,
         [
-          ...ffmpegCommonArgs(),
+          "-nostdin",
+          "-y",
           ...transform.inputArgs,
           "-i",
           input,
-          ...ffmpegStripArgs(),
+          "-map_metadata",
+          "-1",
           ...transform.outputArgs,
           "-frames:v",
           "1",
@@ -2458,7 +2429,7 @@ async function encodeLossyWithTool(
       );
     } else {
       const args = [
-        firstImageScene(tool, input),
+        firstImageScene(input),
         ...(native.autoOrient === false ? [] : ["-auto-orient"]),
         ...(resize ? convertResizeArgs(native) : []),
         ...convertStripArgs(),

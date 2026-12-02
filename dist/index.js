@@ -147,9 +147,6 @@ function normalizeExecutionMode(value) {
             throw rastermillError("RASTERMILL_BAD_OPTION", 'execution must be "auto", "internal", or "external"');
     }
 }
-function isInternalBackend(backend) {
-    return backend === "photon";
-}
 function allowsInternalBackend(options) {
     return options.execution !== "external";
 }
@@ -1292,27 +1289,22 @@ export function encodePngRgba(pixels, width, height, compressionLevel = 6) {
     ]);
 }
 function backendsForFormat(format, execution, options = {}) {
-    const candidates = format === "webp"
-        ? ["photon", "imagemagick", "graphicsmagick", "ffmpeg"]
-        : format === "png"
-            ? process.platform === "win32"
-                ? ["photon", "windows-native", "imagemagick", "graphicsmagick"]
-                : ["photon", "imagemagick", "graphicsmagick"]
-            : process.platform === "darwin"
-                ? ["photon", "sips", "imagemagick", "graphicsmagick", "ffmpeg"]
-                : process.platform === "win32"
-                    ? ["photon", "windows-native", "imagemagick", "graphicsmagick", "ffmpeg"]
-                    : ["photon", "imagemagick", "graphicsmagick", "ffmpeg"];
-    const usableCandidates = format === "webp" && options.webpQuality
-        ? candidates.filter((backend) => backend !== "photon")
-        : candidates;
-    if (execution === "internal") {
-        return usableCandidates.filter(isInternalBackend);
+    const backends = [];
+    if (execution !== "external" && !(format === "webp" && options.webpQuality)) {
+        backends.push("photon");
     }
-    if (execution === "external") {
-        return usableCandidates.filter((backend) => !isInternalBackend(backend));
+    if (execution === "internal")
+        return backends;
+    if (format !== "webp" && process.platform === "win32") {
+        backends.push("windows-native");
     }
-    return usableCandidates;
+    else if (format !== "webp" && format !== "png" && process.platform === "darwin") {
+        backends.push("sips");
+    }
+    backends.push("imagemagick", "graphicsmagick");
+    if (format !== "png")
+        backends.push("ffmpeg");
+    return backends;
 }
 function classifyBackendError(error) {
     if (error instanceof RastermillUnavailableError) {

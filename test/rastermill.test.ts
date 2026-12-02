@@ -1791,41 +1791,32 @@ describe("Rastermill", () => {
       photonImported = true;
       throw new Error("Photon should not be imported for quality-controlled WebP");
     });
-    const tmp = await mkdtemp(path.join(os.tmpdir(), "rastermill-webp-quality-"));
-    try {
-      const log = path.join(tmp, "args.json");
-      const script = path.join(tmp, "magick.js");
-      await writeFile(
-        script,
-        [
-          "#!/usr/bin/env node",
-          "const fs = require('node:fs');",
-          `fs.writeFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)));`,
-          `fs.writeFileSync(process.argv.at(-1), Buffer.from(${JSON.stringify(losslessWebpHeader(4, 4, false).toString("base64"))}, 'base64'));`,
-        ].join("\n"),
-        "utf8",
-      );
-      await chmod(script, 0o755);
-      const { createRastermill: createFreshRastermill, encodePngRgba: encodeFreshPngRgba } =
-        await import("../src/index.js");
-      const rastermill = createFreshRastermill({
-        commandResolver: (command) => (command === "magick" ? script : null),
-      });
+    await withImageTool(
+      "magick",
+      { webp: losslessWebpHeader(4, 4, false) },
+      async (script, log) => {
+        const { createRastermill: createFreshRastermill, encodePngRgba: encodeFreshPngRgba } =
+          await import("../src/index.js");
+        const rastermill = createFreshRastermill({
+          commandResolver: (command) => (command === "magick" ? script : null),
+        });
 
-      const result = await rastermill.encode(encodeFreshPngRgba(new Uint8Array(4 * 4 * 4), 4, 4), {
-        format: "webp",
-        quality: 72,
-      });
+        const result = await rastermill.encode(
+          encodeFreshPngRgba(new Uint8Array(4 * 4 * 4), 4, 4),
+          {
+            format: "webp",
+            quality: 72,
+          },
+        );
 
-      expect(result).toMatchObject({ format: "webp", width: 4, height: 4 });
-      expect(photonImported).toBe(false);
-      const args = JSON.parse(await readFile(log, "utf8")) as string[];
-      expect(args).toContain("-quality");
-      expect(args).toContain("72");
-      expect(args).toContain("-strip");
-    } finally {
-      await rm(tmp, { recursive: true, force: true });
-    }
+        expect(result).toMatchObject({ format: "webp", width: 4, height: 4 });
+        expect(photonImported).toBe(false);
+        const args = JSON.parse(await readFile(log, "utf8")) as string[];
+        expect(args).toContain("-quality");
+        expect(args).toContain("72");
+        expect(args).toContain("-strip");
+      },
+    );
   });
 
   it("routes resized JPEG and WebP work through ffmpeg when earlier native tools are missing", async () => {
@@ -2362,19 +2353,7 @@ describe("Rastermill", () => {
   });
 
   it("strips JPEG metadata emitted by native backends", async () => {
-    const tmp = await mkdtemp(path.join(os.tmpdir(), "rastermill-jpeg-strip-"));
-    try {
-      const script = path.join(tmp, "magick.js");
-      await writeFile(
-        script,
-        [
-          "#!/usr/bin/env node",
-          "const fs = require('node:fs');",
-          `fs.writeFileSync(process.argv.at(-1), Buffer.from(${JSON.stringify(jpegWithAppMetadata(4, 4).toString("base64"))}, 'base64'));`,
-        ].join("\n"),
-        "utf8",
-      );
-      await chmod(script, 0o755);
+    await withImageTool("magick", { jpeg: jpegWithAppMetadata(4, 4) }, async (script) => {
       const rastermill = createRastermill({
         execution: "external",
         commandResolver: (command) => (command === "magick" ? script : null),
@@ -2384,9 +2363,7 @@ describe("Rastermill", () => {
 
       expect(result).toMatchObject({ format: "jpeg", width: 4, height: 4, metadata: "stripped" });
       expect(result.data.includes(Buffer.from("Exif\0\0", "binary"))).toBe(false);
-    } finally {
-      await rm(tmp, { recursive: true, force: true });
-    }
+    });
   });
 
   it("frees Photon images when decoded dimensions exceed the pixel budget", async () => {
@@ -2531,23 +2508,8 @@ describe("Rastermill", () => {
   });
 
   it("passes exact fill dimensions through to native backends", async () => {
-    const tmp = await mkdtemp(path.join(os.tmpdir(), "rastermill-native-test-"));
-    try {
-      const tempRoot = await mkdtemp(path.join(tmp, "secure-root-"));
-      const log = path.join(tmp, "args.json");
-      const script = path.join(tmp, "magick.js");
-      const outputJpeg = jpegWithAppMetadata(4, 4).toString("base64");
-      await writeFile(
-        script,
-        [
-          "#!/usr/bin/env node",
-          "const fs = require('node:fs');",
-          `fs.writeFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)));`,
-          `fs.writeFileSync(process.argv.at(-1), Buffer.from(${JSON.stringify(outputJpeg)}, 'base64'));`,
-        ].join("\n"),
-        "utf8",
-      );
-      await chmod(script, 0o755);
+    await withImageTool("magick", { jpeg: jpegWithAppMetadata(4, 4) }, async (script, log) => {
+      const tempRoot = await mkdtemp(path.join(path.dirname(script), "secure-root-"));
       const rastermill = createRastermill({
         execution: "external",
         temp: { rootDir: tempRoot, prefix: "custom-img-" },
@@ -2566,9 +2528,7 @@ describe("Rastermill", () => {
       expect(inputArg).toBeDefined();
       const inputPath = inputArg?.slice(0, -"[0]".length) ?? "";
       expect(path.relative(tempRoot, inputPath).startsWith("custom-img-")).toBe(true);
-    } finally {
-      await rm(tmp, { recursive: true, force: true });
-    }
+    });
   });
 
   it("center-crops the middle columns for an internal cover resize", async () => {

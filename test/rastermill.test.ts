@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -2063,6 +2063,34 @@ describe("Rastermill", () => {
       await rm(tmp, { recursive: true, force: true });
     }
   });
+
+  it.runIf(process.platform !== "win32")(
+    "skips non-executable files and directories when resolving a native codec on PATH",
+    async () => {
+      const png = rgbaImage(3, 3);
+      await withImageTool("magick", { png }, async (script) => {
+        const bin = path.dirname(script);
+        const fileEntry = path.join(bin, "file-entry");
+        const dirEntry = path.join(bin, "dir-entry");
+        await mkdir(fileEntry);
+        await writeFile(path.join(fileEntry, "magick"), "", { mode: 0o644 });
+        await mkdir(path.join(dirEntry, "magick"), { recursive: true });
+        await symlink(script, path.join(bin, "magick"));
+        vi.stubEnv(
+          "PATH",
+          [fileEntry, dirEntry, bin, path.dirname(process.execPath)].join(path.delimiter),
+        );
+        try {
+          const out = await createRastermill({ execution: "external" }).encode(png, {
+            format: "png",
+          });
+          expect(out.data).toEqual(png);
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      });
+    },
+  );
 
   it.runIf(process.platform !== "win32")(
     "falls back to legacy ImageMagick convert when magick is unavailable",

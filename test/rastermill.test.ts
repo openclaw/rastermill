@@ -1,5 +1,5 @@
-import { execFile } from "node:child_process";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFile, spawnSync } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -20,22 +20,14 @@ import {
   transparency as defaultTransparency,
 } from "../src/index.js";
 
-function findExecutable(command: string): string | null {
-  for (const directory of process.env.PATH?.split(path.delimiter) ?? []) {
-    const candidate = path.join(directory, command);
-    if (existsSync(candidate)) return candidate;
-  }
-  return null;
+function canRun(command: string): boolean {
+  return !spawnSync(command, ["-version"], { stdio: "ignore" }).error;
 }
 
 const execFileAsync = promisify(execFile);
-
+const ffmpeg = canRun("ffmpeg") ? "ffmpeg" : null;
 const imageMagick =
-  process.platform === "win32"
-    ? null
-    : (["magick", "convert"]
-        .map((command) => ({ command, path: findExecutable(command) }))
-        .find((candidate) => candidate.path !== null) ?? null);
+  process.platform === "win32" ? null : (["magick", "convert"].find(canRun) ?? null);
 
 function rgbaImage(width: number, height: number, alpha = 255): Buffer {
   const pixels = new Uint8Array(width * height * 4);
@@ -566,6 +558,35 @@ describe("Rastermill", () => {
     vi.resetModules();
   });
 
+  it.skipIf(process.platform === "win32")(
+    "skips unusable PATH entries when locating a native encoder",
+    async () => {
+      const source = rgbaImage(2, 2);
+      await withImageTool("magick", { png: source }, async (script, log) => {
+        const bin = path.dirname(script);
+        const first = path.join(bin, "first");
+        const second = path.join(bin, "second");
+        await mkdir(first);
+        await writeFile(path.join(first, "magick"), "", { mode: 0o644 });
+        await mkdir(path.join(second, "magick"), { recursive: true });
+        await rename(script, path.join(bin, "magick"));
+        vi.stubEnv(
+          "PATH",
+          [first, second, bin, path.dirname(process.execPath)].join(path.delimiter),
+        );
+        try {
+          const result = await createRastermill({ execution: "external" }).encode(source, {
+            format: "png",
+          });
+          expect(result.data).toEqual(source);
+          expect(existsSync(log)).toBe(true);
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      });
+    },
+  );
+
   it("reads image metadata and a full probe from headers without decoding", () => {
     const image = rgbaImage(16, 8);
 
@@ -732,44 +753,39 @@ describe("Rastermill", () => {
     }
   });
 
-  it.runIf(findExecutable("ffmpeg") !== null)(
-    "honors JPEG orientation opt-out through FFmpeg",
-    async () => {
-      const pixels = new Uint8Array(16 * 8 * 4);
-      pixels.fill(255, 16 * 4 * 4);
-      for (let offset = 3; offset < pixels.length; offset += 4) pixels[offset] = 255;
-      const jpeg = await createRastermill({ execution: "internal" }).encode(
-        encodePngRgba(pixels, 16, 8),
-        {
-          format: "jpeg",
-          quality: 100,
-        },
-      );
-      const source = addExifOrientation(jpeg.data, 6);
-      const rastermill = createRastermill({
-        execution: "external",
-        commandResolver: (name) => (name === "ffmpeg" ? findExecutable(name) : null),
+  it.runIf(ffmpeg !== null)("honors JPEG orientation opt-out through FFmpeg", async () => {
+    const pixels = new Uint8Array(16 * 8 * 4);
+    pixels.fill(255, 16 * 4 * 4);
+    for (let offset = 3; offset < pixels.length; offset += 4) pixels[offset] = 255;
+    const jpeg = await createRastermill({ execution: "internal" }).encode(
+      encodePngRgba(pixels, 16, 8),
+      {
+        format: "jpeg",
+        quality: 100,
+      },
+    );
+    const source = addExifOrientation(jpeg.data, 6);
+    const rastermill = createRastermill({
+      execution: "external",
+      commandResolver: (name) => (name === "ffmpeg" ? ffmpeg : null),
+    });
+    const { PhotonImage } = await import("@silvia-odwyer/photon-node");
+    for (const autoOrient of [true, false]) {
+      const output = await rastermill.encode(source, {
+        format: "jpeg",
+        quality: 100,
+        autoOrient,
       });
-      const { PhotonImage } = await import("@silvia-odwyer/photon-node");
-      for (const autoOrient of [true, false]) {
-        const output = await rastermill.encode(source, {
-          format: "jpeg",
-          quality: 100,
-          autoOrient,
-        });
-        const decoded = PhotonImage.new_from_byteslice(output.data);
-        try {
-          expect([decoded.get_width(), decoded.get_height()]).toEqual(
-            autoOrient ? [8, 16] : [16, 8],
-          );
-          const topLeft = decoded.get_raw_pixels()[0]!;
-          expect(Math.abs(topLeft - (autoOrient ? 255 : 0))).toBeLessThan(16);
-        } finally {
-          decoded.free();
-        }
+      const decoded = PhotonImage.new_from_byteslice(output.data);
+      try {
+        expect([decoded.get_width(), decoded.get_height()]).toEqual(autoOrient ? [8, 16] : [16, 8]);
+        const topLeft = decoded.get_raw_pixels()[0]!;
+        expect(Math.abs(topLeft - (autoOrient ? 255 : 0))).toBeLessThan(16);
+      } finally {
+        decoded.free();
       }
-    },
-  );
+    }
+  });
 
   it("reads and composes HEIF irot/imir transforms for the primary image", () => {
     // ISO/IEC 23008-12 §6.5.12.3 maps imir axis 0 to top/bottom
@@ -1053,7 +1069,7 @@ describe("Rastermill", () => {
       const rastermill = createRastermill({
         commandResolver: (command) => {
           requested.push(command);
-          return command === imageMagick?.command ? imageMagick.path : null;
+          return command === imageMagick ? command : null;
         },
       });
 
@@ -1067,7 +1083,7 @@ describe("Rastermill", () => {
           height: 2,
         });
       }
-      expect(requested).toContain(imageMagick?.command);
+      expect(requested).toContain(imageMagick);
     },
   );
 
@@ -1162,7 +1178,7 @@ describe("Rastermill", () => {
       const rastermill = createRastermill({
         commandResolver: (command) => {
           requested.push(command);
-          return command === imageMagick?.command ? imageMagick.path : null;
+          return command === imageMagick ? command : null;
         },
       });
 
@@ -1171,7 +1187,7 @@ describe("Rastermill", () => {
           format: "png",
         }),
       ).rejects.toMatchObject({ code: "RASTERMILL_UNDECODABLE" });
-      expect(requested).toContain(imageMagick?.command);
+      expect(requested).toContain(imageMagick);
     },
   );
 
@@ -2663,7 +2679,7 @@ describe("Rastermill", () => {
   it.runIf(imageMagick !== null)(
     "encodes a linked TIFF from the first page instead of the largest page",
     async () => {
-      const command = imageMagick?.path;
+      const command = imageMagick;
       if (!command) {
         return;
       }
@@ -2690,7 +2706,7 @@ describe("Rastermill", () => {
         });
         const rastermill = createRastermill({
           execution: "external",
-          commandResolver: (name) => (name === imageMagick?.command ? command : null),
+          commandResolver: (name) => (name === imageMagick ? command : null),
         });
         const encoded = await rastermill.encode(source, { format: "png" });
         expect(encoded).toMatchObject({ format: "png", width: 20, height: 40 });
@@ -2716,7 +2732,7 @@ describe("Rastermill", () => {
     },
   );
 
-  it.runIf(imageMagick !== null && findExecutable("ffmpeg") !== null).each([
+  it.runIf(imageMagick !== null && ffmpeg !== null).each([
     { orientation: "top-left", width: 80, height: 40, topLeft: [255, 0, 0] },
     { orientation: "top-right", width: 80, height: 40, topLeft: [0, 255, 0] },
     { orientation: "bottom-right", width: 80, height: 40, topLeft: [255, 255, 255] },
@@ -2729,7 +2745,7 @@ describe("Rastermill", () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "rastermill-tiff-ffmpeg-"));
     try {
       const sourcePath = path.join(directory, "source.tif");
-      await execFileAsync(imageMagick!.path!, [
+      await execFileAsync(imageMagick!, [
         "-size",
         "80x40",
         "xc:red",
@@ -2752,7 +2768,7 @@ describe("Rastermill", () => {
       const source = await readFile(sourcePath);
       const rastermill = createRastermill({
         execution: "external",
-        commandResolver: (name) => (name === "ffmpeg" ? findExecutable(name) : null),
+        commandResolver: (name) => (name === "ffmpeg" ? ffmpeg : null),
       });
       const { PhotonImage } = await import("@silvia-odwyer/photon-node");
       for (const format of ["jpeg", "webp"] as const) {
@@ -2934,14 +2950,14 @@ describe("Rastermill", () => {
         commandResolver: (command) => {
           requested.push(command);
           if (command === "sips") return "/usr/bin/sips";
-          return command === imageMagick.command ? imageMagick.path : null;
+          return command === imageMagick ? command : null;
         },
       });
 
       await expect(
         rastermill.encode(unsupportedBmp(11, Buffer.from([0]), 32), { format: "jpeg" }),
       ).rejects.toMatchObject({ code: "RASTERMILL_UNDECODABLE" });
-      expect(requested.slice(0, 2)).toEqual(["sips", imageMagick.command]);
+      expect(requested.slice(0, 2)).toEqual(["sips", imageMagick]);
     },
   );
 

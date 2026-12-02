@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, constants, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -1945,8 +1945,10 @@ function pathCandidates(command: string): string[] {
 async function resolveExecutableFromPath(command: string): Promise<string | null> {
   for (const candidate of pathCandidates(command)) {
     try {
-      await access(candidate);
-      return candidate;
+      if ((await stat(candidate)).isFile()) {
+        if (process.platform !== "win32") await access(candidate, constants.X_OK);
+        return candidate;
+      }
     } catch {
       // Try the next PATH candidate.
     }

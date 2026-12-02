@@ -1040,7 +1040,7 @@ async function loadOrientedPhotonImage(buffer, maxInputPixels, autoOrient = true
     }
     return { photon, image: autoOrient ? applyExifOrientation(photon, decoded, buffer) : decoded };
 }
-function normalizeResizeOptions(resize, _metadata) {
+function normalizeResizeOptions(resize) {
     if (!resize) {
         return {
             fit: "inside",
@@ -1945,7 +1945,7 @@ function encodeAutoWithinBytesOptions(formatOptions, options) {
 }
 function resizeForSearchMaxSide(resize, rawMaxSide, metadata) {
     const maxSide = normalizePositiveInteger(rawMaxSide, "search.maxSide");
-    const normalized = normalizeResizeOptions(resize, metadata);
+    const normalized = normalizeResizeOptions(resize);
     const target = finalDimensions(metadata, normalized);
     const targetMaxSide = Math.max(target.width, target.height);
     if (targetMaxSide <= maxSide) {
@@ -1960,7 +1960,7 @@ function resizeForSearchMaxSide(resize, rawMaxSide, metadata) {
     };
 }
 function defaultSearchMaxSides(resize, metadata) {
-    const normalized = normalizeResizeOptions(resize ?? { maxSide: DEFAULT_SEARCH_SIDES[0] }, metadata);
+    const normalized = normalizeResizeOptions(resize ?? { maxSide: DEFAULT_SEARCH_SIDES[0] });
     const target = finalDimensions(metadata, normalized);
     const resizeMaxSide = Math.max(target.width, target.height);
     const fractions = [0.75, 0.5, 0.375, 0.25, 0.1875, 0.125];
@@ -2025,13 +2025,13 @@ function resizeForLimits(buffer, requested, limits, autoOrient, maxInputPixels) 
     const metadata = assertHeaderPixelBudget(buffer, maxInputPixels);
     const orientedMetadata = autoOrientedMetadata(buffer, metadata, autoOrient);
     const normalizedLimits = normalizeDimensionLimits(limits);
-    const requestedResize = normalizeResizeOptions(requested, orientedMetadata);
+    const requestedResize = normalizeResizeOptions(requested);
     const requestedDimensions = finalDimensions(orientedMetadata, requestedResize);
     const limitResize = resizeForDimensionLimits(requestedDimensions, normalizedLimits);
     if (limitResize === null) {
         return requested;
     }
-    const clampedDimensions = finalDimensions(requestedDimensions, normalizeResizeOptions(limitResize, requestedDimensions));
+    const clampedDimensions = finalDimensions(requestedDimensions, normalizeResizeOptions(limitResize));
     return {
         fit: requested?.fit ?? "inside",
         width: clampedDimensions.width,
@@ -2131,7 +2131,7 @@ function createProcessor(options) {
                 }
             }
             const orientedMetadata = autoOrientedMetadata(buffer, header, encodeOptions.autoOrient !== false);
-            const resize = normalizeResizeOptions(encodeOptions.resize, orientedMetadata);
+            const resize = normalizeResizeOptions(encodeOptions.resize);
             const scaledTarget = scaledDimensions(orientedMetadata, resize);
             const target = croppedDimensions(scaledTarget, resize);
             assertOutputPixelBudget(scaledTarget, target, options.maxOutputPixels);

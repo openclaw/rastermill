@@ -228,10 +228,6 @@ type ByteBudgetOptions = {
   maxBase64Bytes?: number;
 };
 
-type NormalizedByteBudget = ByteBudgetOptions & {
-  effectiveMaxBytes: number;
-};
-
 type NativeEncodeOptions = {
   target: ImageMetadata;
   scaledTarget: ImageMetadata;
@@ -2499,34 +2495,26 @@ function hasByteBudget(options: ByteBudgetOptions): boolean {
   return options.maxBytes !== undefined || options.maxBase64Bytes !== undefined;
 }
 
-function normalizeByteBudget(options: ByteBudgetOptions): NormalizedByteBudget {
-  const rawBudgets: number[] = [];
-  const budget: ByteBudgetOptions = {};
-  if (options.maxBytes !== undefined) {
-    budget.maxBytes = normalizePositiveInteger(options.maxBytes, "maxBytes");
-    rawBudgets.push(budget.maxBytes);
-  }
-  if (options.maxBase64Bytes !== undefined) {
-    budget.maxBase64Bytes = normalizePositiveInteger(options.maxBase64Bytes, "maxBase64Bytes");
-    rawBudgets.push(Math.floor(budget.maxBase64Bytes / 4) * 3);
-  }
-  if (rawBudgets.length === 0) {
+function normalizeByteBudget({
+  maxBytes,
+  maxBase64Bytes,
+}: ByteBudgetOptions): Required<ByteBudgetOptions> {
+  if (maxBytes === undefined && maxBase64Bytes === undefined) {
     throw rastermillError(
       "RASTERMILL_BAD_OPTION",
       "At least one byte budget is required for budgeted encoding",
     );
   }
   return {
-    ...budget,
-    effectiveMaxBytes: Math.min(...rawBudgets),
+    maxBytes:
+      maxBytes === undefined
+        ? Number.POSITIVE_INFINITY
+        : normalizePositiveInteger(maxBytes, "maxBytes"),
+    maxBase64Bytes:
+      maxBase64Bytes === undefined
+        ? Number.POSITIVE_INFINITY
+        : normalizePositiveInteger(maxBase64Bytes, "maxBase64Bytes"),
   };
-}
-
-function isWithinByteBudget(out: EncodedImage, budget: NormalizedByteBudget): boolean {
-  return (
-    out.bytes <= budget.effectiveMaxBytes &&
-    (budget.maxBase64Bytes === undefined || out.base64Bytes <= budget.maxBase64Bytes)
-  );
 }
 
 function encodedImage(
@@ -3021,7 +3009,8 @@ function createProcessor(options: ResolvedOptions): Rastermill {
                 ...tuning,
                 resize: nextResize,
               });
-              const withinBudget = isWithinByteBudget(out, budget);
+              const withinBudget =
+                out.bytes <= budget.maxBytes && out.base64Bytes <= budget.maxBase64Bytes;
               const candidate = {
                 ...out,
                 withinBudget,

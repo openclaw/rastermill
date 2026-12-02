@@ -228,10 +228,6 @@ type ByteBudgetOptions = {
   maxBase64Bytes?: number;
 };
 
-type NormalizedByteBudget = ByteBudgetOptions & {
-  effectiveMaxBytes: number;
-};
-
 type NativeEncodeOptions = {
   target: ImageMetadata;
   scaledTarget: ImageMetadata;
@@ -2499,16 +2495,14 @@ function hasByteBudget(options: ByteBudgetOptions): boolean {
   return options.maxBytes !== undefined || options.maxBase64Bytes !== undefined;
 }
 
-function normalizeByteBudget(options: ByteBudgetOptions): NormalizedByteBudget {
+function normalizeByteBudget(options: ByteBudgetOptions): number {
   const rawBudgets: number[] = [];
-  const budget: ByteBudgetOptions = {};
   if (options.maxBytes !== undefined) {
-    budget.maxBytes = normalizePositiveInteger(options.maxBytes, "maxBytes");
-    rawBudgets.push(budget.maxBytes);
+    rawBudgets.push(normalizePositiveInteger(options.maxBytes, "maxBytes"));
   }
   if (options.maxBase64Bytes !== undefined) {
-    budget.maxBase64Bytes = normalizePositiveInteger(options.maxBase64Bytes, "maxBase64Bytes");
-    rawBudgets.push(Math.floor(budget.maxBase64Bytes / 4) * 3);
+    const maxBase64Bytes = normalizePositiveInteger(options.maxBase64Bytes, "maxBase64Bytes");
+    rawBudgets.push(Math.floor(maxBase64Bytes / 4) * 3);
   }
   if (rawBudgets.length === 0) {
     throw rastermillError(
@@ -2516,17 +2510,7 @@ function normalizeByteBudget(options: ByteBudgetOptions): NormalizedByteBudget {
       "At least one byte budget is required for budgeted encoding",
     );
   }
-  return {
-    ...budget,
-    effectiveMaxBytes: Math.min(...rawBudgets),
-  };
-}
-
-function isWithinByteBudget(out: EncodedImage, budget: NormalizedByteBudget): boolean {
-  return (
-    out.bytes <= budget.effectiveMaxBytes &&
-    (budget.maxBase64Bytes === undefined || out.base64Bytes <= budget.maxBase64Bytes)
-  );
+  return Math.min(...rawBudgets);
 }
 
 function encodedImage(
@@ -2979,7 +2963,7 @@ function createProcessor(options: ResolvedOptions): Rastermill {
     },
 
     async encodeWithBudget(buffer, encodeOptions) {
-      const budget = normalizeByteBudget(encodeOptions);
+      const maxBytes = normalizeByteBudget(encodeOptions);
       const metadata = assertHeaderPixelBudget(buffer, options.maxInputPixels);
       const orientedMetadata = autoOrientedMetadata(
         buffer,
@@ -3021,7 +3005,7 @@ function createProcessor(options: ResolvedOptions): Rastermill {
                 ...tuning,
                 resize: nextResize,
               });
-              const withinBudget = isWithinByteBudget(out, budget);
+              const withinBudget = out.bytes <= maxBytes;
               const candidate = {
                 ...out,
                 withinBudget,

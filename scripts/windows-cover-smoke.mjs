@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { PhotonImage } from "@silvia-odwyer/photon-node";
 import { createRastermill, encodePngRgba } from "../dist/index.js";
+import { readResultPixels } from "./windows-smoke-pixels.mjs";
 
 assert.equal(process.platform, "win32", "This smoke check requires native Windows");
 const rastermill = createRastermill({
@@ -32,23 +32,22 @@ assert.equal(converted.width, 200);
 assert.equal(converted.height, 100);
 assert.equal(converted.resized, false);
 assert.equal(converted.metadata, "stripped");
-const convertedPixels = PhotonImage.new_from_byteslice(converted.data);
-try {
-  assert.equal(convertedPixels.get_width(), 200);
-  assert.equal(convertedPixels.get_height(), 100);
-  const pixels = convertedPixels.get_raw_pixels();
-  for (const [x, channel] of [
-    [10, 0],
-    [100, 1],
-    [190, 2],
-  ]) {
-    const rgb = Array.from(pixels.slice((50 * 200 + x) * 4, (50 * 200 + x) * 4 + 3));
-    assert.ok(rgb[channel] > 180, `no-resize JPEG: expected channel ${channel}, got ${rgb}`);
-    assert.ok(rgb.filter((_, c) => c !== channel).every((value) => value < 80));
-  }
-  console.log("jpeg no-resize conversion: 200x100, red/green/blue bands preserved");
-} finally {
-  convertedPixels.free();
+const convertedPixels = readResultPixels(converted);
+for (const [x, channel] of [
+  [10, 0],
+  [100, 1],
+  [190, 2],
+]) {
+  assertBandColor(convertedPixels, converted.width, x, 50, channel, "no-resize JPEG");
+}
+console.log("jpeg no-resize conversion: 200x100, red/green/blue bands preserved");
+
+function assertBandColor(pixels, width, x, y, channel, label) {
+  const offset = (y * width + x) * 4;
+  const rgb = Array.from(pixels.subarray(offset, offset + 3));
+  assert.ok(rgb[channel] > 180, `${label}: expected channel ${channel}, got ${rgb}`);
+  assert.ok(rgb.filter((_, c) => c !== channel).every((value) => value < 80));
+  return rgb;
 }
 
 for (const format of ["jpeg", "png"]) {
@@ -89,38 +88,24 @@ for (const format of ["jpeg", "png"]) {
       }
       assert.equal(result.width, expectedWidth, `${sample.name} ${fit} width`);
       assert.equal(result.height, expectedHeight, `${sample.name} ${fit} height`);
-      const decoded = PhotonImage.new_from_byteslice(result.data);
-      try {
-        assert.equal(decoded.get_width(), result.width);
-        assert.equal(decoded.get_height(), result.height);
-        const pixels = decoded.get_raw_pixels();
-        const landscape = sample.width > sample.height;
-        const points = landscape
-          ? [
-              [3, Math.floor(result.height / 2)],
-              [result.width - 4, Math.floor(result.height / 2)],
-            ]
-          : [
-              [Math.floor(result.width / 2), 3],
-              [Math.floor(result.width / 2), result.height - 4],
-            ];
-        const colors = points.map(([x, y]) =>
-          Array.from(pixels.slice((y * result.width + x) * 4, (y * result.width + x) * 4 + 3)),
-        );
-        for (const [index, rgb] of colors.entries()) {
-          const channel = fit === "cover" ? 1 : index === 0 ? 0 : 2;
-          assert.ok(
-            rgb[channel] > 180,
-            `${sample.name} ${fit}: expected color channel ${channel}, got ${rgb}`,
-          );
-          assert.ok(rgb.filter((_, c) => c !== channel).every((value) => value < 80));
-        }
-        console.log(
-          `${format} ${sample.name} ${fit}: ${result.width}x${result.height}, edge RGB ${JSON.stringify(colors)}`,
-        );
-      } finally {
-        decoded.free();
-      }
+      const pixels = readResultPixels(result);
+      const landscape = sample.width > sample.height;
+      const points = landscape
+        ? [
+            [3, Math.floor(result.height / 2)],
+            [result.width - 4, Math.floor(result.height / 2)],
+          ]
+        : [
+            [Math.floor(result.width / 2), 3],
+            [Math.floor(result.width / 2), result.height - 4],
+          ];
+      const colors = points.map(([x, y], index) => {
+        const channel = fit === "cover" ? 1 : index === 0 ? 0 : 2;
+        return assertBandColor(pixels, result.width, x, y, channel, `${sample.name} ${fit}`);
+      });
+      console.log(
+        `${format} ${sample.name} ${fit}: ${result.width}x${result.height}, edge RGB ${JSON.stringify(colors)}`,
+      );
     }
   }
 }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Skip directories and non-executable POSIX files when searching PATH for an external image tool.
+
 - Use the input dimensions to search smaller encodes when a byte budget is set without an explicit resize.
 
 - Recognize simple lossy WebP as opaque so external-only encoding can select its output format without loading Photon.

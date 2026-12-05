@@ -2,19 +2,19 @@
 
 ## Unreleased
 
-- Skip directories and non-executable POSIX files when searching PATH for an external image tool.
+## 0.4.2 - 2026-12-05
+
+**Highlights:** Fit byte-limited images without an explicit resize, preserve requested JPEG orientation, reject mismatched encoder output, and clear Vite development-tool security advisories.
 
 - Use the input dimensions to search smaller encodes when a byte budget is set without an explicit resize.
-
-- Recognize simple lossy WebP as opaque so external-only encoding can select its output format without loading Photon.
-
 - Honor `autoOrient: false` on JPEG inputs when FFmpeg performs the encoding.
-
 - Reject encoder output whose image format differs from the requested format.
-- Update the Vite 7 test dependency to 7.3.8.
-- Pin the reusable npm release workflow so retries find existing drafts and validate every release/asset listing page before writing.
+- Recognize simple lossy WebP as opaque so external-only encoding can select its output format without loading Photon.
+- Skip directories and non-executable POSIX files when searching PATH for an external image tool.
 - Reduce memory allocations during encoding by reusing the input snapshot across format selection and byte-budget attempts.
 - Clarify which format automatic encoding returns when neither format fits the byte budget.
+- Update the Vite 7 test dependency to 7.3.8.
+- Pin the reusable npm release workflow so retries find existing drafts and validate every release/asset listing page before writing.
 
 ## 0.4.1 - 2026-10-23
 

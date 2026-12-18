@@ -79,7 +79,6 @@ for (const format of ["jpeg", "png"]) {
         expectedHeight = sample.target;
       } else {
         const scale = Math.min(1, sample.target / Math.max(sample.width, sample.height));
-        // The enlarged sample already fits inside the box; inside may upscale it.
         const insideScale = sample.enlarge
           ? sample.target / Math.max(sample.width, sample.height)
           : scale;

@@ -721,7 +721,6 @@ function assertPhotonDecodableHeader(buffer, format, operation) {
         return;
     if (operation === "encode" && readBmpEncodeDisposition(buffer) === "photon")
         return;
-    // A container can take precedence over a JPEG in the metadata probe.
     if (readJpegMetadata(buffer))
         return;
     throw new RastermillUnavailableError(operation, "Photon cannot decode this image format");
@@ -817,7 +816,6 @@ function transformOrientation(rawPixels, width, height, orientation) {
     const outputWidth = xx === 0 ? height : width;
     const outputHeight = xx === 0 ? width : height;
     const out = new Uint8Array(outputWidth * outputHeight * 4);
-    // A negative axis starts at the far edge. Each source step then has a fixed byte stride.
     const startX = xx < 0 || xy < 0 ? outputWidth - 1 : 0;
     const startY = yx < 0 || yy < 0 ? outputHeight - 1 : 0;
     const origin = (startY * outputWidth + startX) * 4;
@@ -850,11 +848,6 @@ function isWasmTrap(error) {
     }
     return false;
 }
-/**
- * A WebAssembly trap (for example a Rust panic on a malformed image) cannot unwind, so it leaks
- * shadow-stack space and eventually corrupts the module's memory for every later call. Drop the
- * poisoned instance so the next Photon use instantiates a fresh one.
- */
 function discardPhotonAfterTrap(error) {
     if (!isWasmTrap(error) || photonPromise === null) {
         return;
@@ -862,7 +855,6 @@ function discardPhotonAfterTrap(error) {
     photonPromise = null;
     photonDiscarded = true;
     const require = createRequire(import.meta.url);
-    // Photon 0.3.4 creates its WASM instance in this CommonJS entry point.
     delete require.cache[require.resolve("@silvia-odwyer/photon-node")];
 }
 async function loadPhoton() {
@@ -1398,9 +1390,7 @@ async function resolveExecutableFromPath(command) {
                 return candidate;
             }
         }
-        catch {
-            // Try the next PATH candidate.
-        }
+        catch { }
     }
     return null;
 }
@@ -1520,7 +1510,6 @@ function ffmpegTransformArgs(buffer, native, resize) {
         filters.push(buildFfmpegResizeFilter(native.target, native.fit));
     }
     return {
-        // FFmpeg does not consistently apply TIFF orientation; own it before scaling.
         inputArgs: tiff || native.autoOrient === false ? ["-noautorotate"] : [],
         outputArgs: filters.length > 0 ? ["-vf", filters.join(",")] : [],
     };

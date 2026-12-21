@@ -2,9 +2,13 @@
 
 ## Unreleased
 
-- Report unsupported output formats as `RASTERMILL_BAD_OPTION` before looking for an encoder.
-- Identify HEIF and AVIF by their file type brands, ignoring the numeric minor version even in extended-size boxes.
+## 0.4.3 - 2026-12-21
+
+**Highlights:** Prevent hangs when a custom command resolver throws an error with a circular cause, fix HEIF and AVIF detection, and report invalid output formats before encoder lookup.
+
 - Stop inspecting circular error causes so a failed custom command resolver can return control to the caller.
+- Identify HEIF and AVIF by their file type brands, ignoring the numeric minor version even in extended-size boxes.
+- Report unsupported output formats as `RASTERMILL_BAD_OPTION` before looking for an encoder.
 - Refresh the build and test tools, including pnpm 12, Vite 8 and TypeScript 7.1. Use the same compiler for type checks and package builds.
 
 ## 0.4.2 - 2026-12-05

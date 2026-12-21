@@ -69,6 +69,7 @@
 <ul>
 <li><code>hasAlpha</code> is <code>false</code> for JPEG and simple lossy WebP. For PNG, lossless WebP (<code>VP8L</code>), and extended WebP (<code>VP8X</code>), it reports the header&#39;s alpha hint. For GIF, BMP, TIFF, HEIF, and AVIF, it is <code>null</code>.</li>
 <li><code>orientation</code> reports JPEG EXIF and TIFF orientation tags, or the equivalent HEIF/AVIF primary-image transform, when present.</li>
+<li>For HEIF and AVIF, the major and compatible brands in the <code>ftyp</code> box identify the format. AVIF takes precedence when both are present.</li>
 <li>For linked TIFF pages, dimensions and orientation describe the largest page. This keeps the input pixel-budget check conservative; <code>encode</code> writes the first page using that page&#39;s own dimensions and orientation.</li>
 </ul>
 <h2 id="lenient-by-design"><a class="anchor" href="#lenient-by-design" aria-label="Anchor link">#</a>Lenient by design</h2>

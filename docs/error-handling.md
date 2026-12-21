@@ -71,6 +71,9 @@ the backend is merely *unavailable* — for example `ENOENT`, a missing executab
 a missing Photon package, an unsupported format, or a missing codec delegate —
 Rastermill records it and tries the next backend.
 
+Rastermill follows nested `Error.cause` values from tools and custom command
+resolvers. If a cause points back to an earlier error, inspection stops there.
+
 Any other error (a present backend rejecting a genuinely malformed image, a
 timeout, an output-buffer overflow) is thrown immediately and is **not** wrapped
 in a `RastermillUnavailableError`. This way a corrupt file fails loudly instead of

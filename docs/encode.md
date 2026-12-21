@@ -20,8 +20,9 @@ and transparency is inspected only when the input format makes that useful.
 
 ## Exact Format
 
-Use `format: "jpeg" | "png" | "webp"` when the caller wants a specific output
-format:
+Use `format: "jpeg" | "png" | "webp"` to select a specific output format.
+Requesting an unsupported output such as GIF or BMP throws
+`RASTERMILL_BAD_OPTION` before Rastermill looks for an encoder.
 
 ```ts
 const png = await rastermill.encode(input, {
@@ -183,8 +184,8 @@ Search axes depend on the output format:
   only participate in resize-only searches. Omit both `quality` and
   `search.quality` to search dimensions using Photon's fixed-quality encoder.
 
-The result always includes `bytes`, `base64Bytes`, `withinBudget`, and `chosen`
-so callers can see what Rastermill selected.
+Every result includes `bytes`, `base64Bytes`, and `chosen`. Only requests with
+`maxBytes` or `maxBase64Bytes` also return `withinBudget`.
 
 ## Dimension Limits
 
@@ -200,10 +201,10 @@ const out = await rastermill.encode(input, {
 ```
 
 At least one of `limits.maxWidth`, `limits.maxHeight`, or `limits.maxPixels` is
-required. If the image already fits and the input format is `jpeg`, `png`, or
-`webp`, auto mode returns the original bytes by default with
-`metadata: "preserved"` and `resized: false`. Pass `metadata: "strip"` if even
-the no-resize path must re-encode.
+required. If a JPEG, PNG, or WebP already fits, auto mode can return the
+original bytes with `metadata: "preserved"` and `resized: false`. This applies
+when no resize, byte budget, flattening, or orientation correction is needed.
+Pass `metadata: "strip"` to force re-encoding.
 
 Exact-format mode may also use `limits`; Rastermill combines explicit `resize`
 with the computed non-enlarging limit resize before encoding.

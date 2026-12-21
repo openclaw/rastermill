@@ -210,11 +210,7 @@ export type EncodedImage = ImageMetadata & {
   };
 };
 
-type BudgetEncodeOptions = SpecificEncodeOptions & {
-  maxBytes?: number;
-  maxBase64Bytes?: number;
-  search?: EncodeSearchOptions;
-};
+type BudgetEncodeOptions = SpecificEncodeOptions & Omit<EncodePolicyOptions, "limits">;
 
 type BudgetEncodedImage = EncodedImage & {
   withinBudget: boolean;
@@ -223,19 +219,18 @@ type BudgetEncodedImage = EncodedImage & {
 type AutoPolicyEncodeOptions = Omit<AutoEncodeOptions, "format" | "limits">;
 type LimitEncodeOptions = AutoPolicyEncodeOptions & { limits: ImageDimensionLimits };
 
-type ByteBudgetOptions = {
-  maxBytes?: number;
-  maxBase64Bytes?: number;
-};
+type ByteBudgetOptions = Pick<EncodePolicyOptions, "maxBytes" | "maxBase64Bytes">;
 
 type NativeEncodeOptions = {
   target: ImageMetadata;
   scaledTarget: ImageMetadata;
   fit: ResizeFit;
-  quality?: number;
-  compressionLevel?: number;
-  autoOrient?: boolean;
-  signal?: AbortSignal;
+  format: EncodedImageFormat;
+  resize: boolean;
+  quality: number;
+  compressionLevel: number | undefined;
+  autoOrient: boolean;
+  signal: AbortSignal | undefined;
 };
 
 /** Rastermill processor instance. Create one when you need custom limits, execution mode, temp roots, or command resolution. */
@@ -265,12 +260,13 @@ export type RastermillErrorCode =
   | "RASTERMILL_UNDECODABLE"
   | "RASTERMILL_IMAGE_PROCESSOR_UNAVAILABLE";
 
-type ExternalImageTool =
-  | { backend: "sips"; flavor: "sips"; command: string }
-  | { backend: "windows-native"; flavor: "powershell"; command: string }
-  | { backend: "imagemagick"; flavor: "magick" | "convert"; command: string }
-  | { backend: "graphicsmagick"; flavor: "gm"; command: string }
-  | { backend: "ffmpeg"; flavor: "ffmpeg"; command: string };
+const EXTERNAL_COMMANDS = {
+  sips: ["sips"],
+  "windows-native": ["powershell"],
+  imagemagick: ["magick", "convert"],
+  graphicsmagick: ["gm"],
+  ffmpeg: ["ffmpeg"],
+} as const satisfies Record<Exclude<ImageBackend, "photon">, readonly string[]>;
 
 const DEFAULT_MAX_INPUT_PIXELS = 25_000_000;
 const DEFAULT_TIMEOUT_MS = 20_000;
@@ -438,10 +434,6 @@ function normalizeExecutionMode(value: string | undefined): ImageExecutionMode {
   }
 }
 
-function allowsInternalBackend(options: Pick<ResolvedOptions, "execution">): boolean {
-  return options.execution !== "external";
-}
-
 function normalizeMetadata(width: number, height: number): ImageMetadata | null {
   if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
     return null;
@@ -555,29 +547,24 @@ function readBmpMetadata(buffer: Buffer): ImageMetadata | null {
   return normalizeMetadata(buffer.readInt32LE(18), Math.abs(buffer.readInt32LE(22)));
 }
 
-function readTiffUnsignedInteger(buffer: Buffer, offset: number, littleEndian: boolean): number {
-  return littleEndian ? buffer.readUInt16LE(offset) : buffer.readUInt16BE(offset);
-}
-
-function readTiffUnsignedLong(buffer: Buffer, offset: number, littleEndian: boolean): number {
-  return littleEndian ? buffer.readUInt32LE(offset) : buffer.readUInt32BE(offset);
-}
-
 type TiffPage = ImageMetadata & { orientation: number | null };
 
+function readTiffHeader(buffer: Buffer) {
+  if (buffer.length < 8) return null;
+  const order = buffer.toString("ascii", 0, 2);
+  if (order !== "II" && order !== "MM") return null;
+  const readU16 = (offset: number) =>
+    order === "II" ? buffer.readUInt16LE(offset) : buffer.readUInt16BE(offset);
+  const readU32 = (offset: number) =>
+    order === "II" ? buffer.readUInt32LE(offset) : buffer.readUInt32BE(offset);
+  return readU16(2) === 42 ? { readU16, readU32, firstIfd: readU32(4) } : null;
+}
+
 function readTiffPages(buffer: Buffer): TiffPage[] | null {
-  if (buffer.length < 8) {
-    return null;
-  }
-  const byteOrder = buffer.toString("ascii", 0, 2);
-  const littleEndian = byteOrder === "II";
-  if (!littleEndian && byteOrder !== "MM") {
-    return null;
-  }
-  if (readTiffUnsignedInteger(buffer, 2, littleEndian) !== 42) {
-    return null;
-  }
-  let ifdOffset = readTiffUnsignedLong(buffer, 4, littleEndian);
+  const header = readTiffHeader(buffer);
+  if (!header) return null;
+  const { readU16, readU32 } = header;
+  let ifdOffset = header.firstIfd;
   const pages: TiffPage[] = [];
   const seen = new Set<number>();
 
@@ -587,7 +574,7 @@ function readTiffPages(buffer: Buffer): TiffPage[] | null {
     }
     seen.add(ifdOffset);
 
-    const entryCount = readTiffUnsignedInteger(buffer, ifdOffset, littleEndian);
+    const entryCount = readU16(ifdOffset);
     const entriesStart = ifdOffset + 2;
     const entriesEnd = entriesStart + entryCount * 12;
     if (entriesEnd + 4 > buffer.length) {
@@ -599,19 +586,16 @@ function readTiffPages(buffer: Buffer): TiffPage[] | null {
     let orientation: number | null = null;
     for (let index = 0; index < entryCount; index += 1) {
       const entryOffset = entriesStart + index * 12;
-      const tag = readTiffUnsignedInteger(buffer, entryOffset, littleEndian);
+      const tag = readU16(entryOffset);
       if (tag === 330) {
         return null;
       }
-      const type = readTiffUnsignedInteger(buffer, entryOffset + 2, littleEndian);
-      const count = readTiffUnsignedLong(buffer, entryOffset + 4, littleEndian);
+      const type = readU16(entryOffset + 2);
+      const count = readU32(entryOffset + 4);
       if (count !== 1 || (type !== 3 && type !== 4)) {
         continue;
       }
-      const value =
-        type === 3
-          ? readTiffUnsignedInteger(buffer, entryOffset + 8, littleEndian)
-          : readTiffUnsignedLong(buffer, entryOffset + 8, littleEndian);
+      const value = type === 3 ? readU16(entryOffset + 8) : readU32(entryOffset + 8);
       if (tag === 256) {
         width = value;
       } else if (tag === 257) {
@@ -626,7 +610,7 @@ function readTiffPages(buffer: Buffer): TiffPage[] | null {
       return null;
     }
     pages.push({ ...metadata, orientation });
-    ifdOffset = readTiffUnsignedLong(buffer, entriesEnd, littleEndian);
+    ifdOffset = readU32(entriesEnd);
   }
 
   return pages.length > 0 ? pages : null;
@@ -1139,9 +1123,6 @@ function readJpegExifOrientation(buffer: Buffer): number | null {
     if (marker === 0xda || marker === 0xd9) {
       return null;
     }
-    if (offset + 4 > buffer.length) {
-      return null;
-    }
     const segmentLength = buffer.readUInt16BE(offset + 2);
     if (segmentLength < 2 || offset + 2 + segmentLength > buffer.length) {
       return null;
@@ -1153,41 +1134,22 @@ function readJpegExifOrientation(buffer: Buffer): number | null {
       buffer[offset + 8] === 0 &&
       buffer[offset + 9] === 0
     ) {
-      return readExifOrientationFromTiff(buffer, offset + 10, offset + 2 + segmentLength);
+      return readExifOrientationFromTiff(buffer.subarray(offset + 10, offset + 2 + segmentLength));
     }
     offset += 2 + segmentLength;
   }
   return null;
 }
 
-function readExifOrientationFromTiff(
-  buffer: Buffer,
-  tiffStart: number,
-  tiffEnd: number,
-): number | null {
-  if (tiffStart + 8 > tiffEnd) {
-    return null;
-  }
-  const byteOrder = buffer.toString("ascii", tiffStart, tiffStart + 2);
-  const littleEndian = byteOrder === "II";
-  if (!littleEndian && byteOrder !== "MM") {
-    return null;
-  }
-  const readU16 = (offset: number) =>
-    littleEndian ? buffer.readUInt16LE(offset) : buffer.readUInt16BE(offset);
-  const readU32 = (offset: number) =>
-    littleEndian ? buffer.readUInt32LE(offset) : buffer.readUInt32BE(offset);
-  if (readU16(tiffStart + 2) !== 42) {
-    return null;
-  }
-  const ifd0Start = tiffStart + readU32(tiffStart + 4);
-  if (ifd0Start + 2 > tiffEnd) {
-    return null;
-  }
+function readExifOrientationFromTiff(buffer: Buffer): number | null {
+  const header = readTiffHeader(buffer);
+  if (!header) return null;
+  const { readU16, firstIfd: ifd0Start } = header;
+  if (ifd0Start + 2 > buffer.length) return null;
   const entries = readU16(ifd0Start);
   for (let index = 0; index < entries; index += 1) {
     const entryOffset = ifd0Start + 2 + index * 12;
-    if (entryOffset + 12 > tiffEnd) {
+    if (entryOffset + 12 > buffer.length) {
       return null;
     }
     if (readU16(entryOffset) === 0x0112) {
@@ -1242,7 +1204,7 @@ function isWasmTrap(error: unknown): boolean {
     if (current instanceof wasmRuntimeError) {
       return true;
     }
-    current = (current as { cause?: unknown }).cause;
+    current = (current as Error).cause;
   }
   return false;
 }
@@ -1472,86 +1434,47 @@ async function loadOrientedPhotonImage(
   return { photon, image: autoOrient ? applyExifOrientation(photon, decoded, buffer) : decoded };
 }
 
-type NormalizedResizeOptions = {
-  fit: ResizeFit;
-  width?: number;
-  height?: number;
-  maxSide?: number;
-  enlarge: boolean;
-};
+type NormalizedResizeOptions = { enlarge: boolean } & (
+  | { fit: "inside"; width: number | undefined; height: number | undefined }
+  | { fit: "cover" | "fill"; width: number; height: number }
+);
 
 function normalizeResizeOptions(resize: ResizeOptions | undefined): NormalizedResizeOptions {
-  if (!resize) {
-    return {
-      fit: "inside",
-      enlarge: false,
-    };
+  const { fit = "inside", maxSide, enlarge } = resize ?? {};
+  let { width, height } = resize ?? {};
+  if (width !== undefined) normalizePositiveInteger(width, "resize.width");
+  if (height !== undefined) normalizePositiveInteger(height, "resize.height");
+  if (maxSide !== undefined) normalizePositiveInteger(maxSide, "resize.maxSide");
+  if (fit !== "fill") {
+    width ??= maxSide;
+    height ??= maxSide;
   }
-  if (resize.width !== undefined) {
-    normalizePositiveInteger(resize.width, "resize.width");
+  if (fit === "cover" || fit === "fill") {
+    if (width === undefined || height === undefined) {
+      throw rastermillError(
+        "RASTERMILL_BAD_OPTION",
+        `resize.width and resize.height are required when resize.fit is ${fit}`,
+      );
+    }
+    return { fit, width, height, enlarge: enlarge === true };
   }
-  if (resize.height !== undefined) {
-    normalizePositiveInteger(resize.height, "resize.height");
-  }
-  if (resize.maxSide !== undefined) {
-    normalizePositiveInteger(resize.maxSide, "resize.maxSide");
-  }
-  const fit = resize.fit ?? "inside";
-  const hasMaxSide = resize.maxSide !== undefined;
-  const hasWidthAndHeight = resize.width !== undefined && resize.height !== undefined;
-  if ((fit === "cover" || fit === "fill") && !hasMaxSide && !hasWidthAndHeight) {
-    throw rastermillError(
-      "RASTERMILL_BAD_OPTION",
-      `resize.width and resize.height are required when resize.fit is ${fit}`,
-    );
-  }
-  return {
-    fit,
-    ...(resize.width === undefined ? {} : { width: resize.width }),
-    ...(resize.height === undefined ? {} : { height: resize.height }),
-    ...(resize.maxSide === undefined ? {} : { maxSide: resize.maxSide }),
-    enlarge: resize.enlarge === true,
-  };
-}
-
-function resizeBox(resize: NormalizedResizeOptions): ImageMetadata | null {
-  let boxWidth = resize.width;
-  let boxHeight = resize.height;
-  if (resize.maxSide !== undefined) {
-    boxWidth ??= resize.maxSide;
-    boxHeight ??= resize.maxSide;
-  }
-  return boxWidth === undefined && boxHeight === undefined
-    ? null
-    : { width: boxWidth ?? 0, height: boxHeight ?? 0 };
+  return { fit, width, height, enlarge: enlarge === true };
 }
 
 function scaledDimensions(metadata: ImageMetadata, resize: NormalizedResizeOptions): ImageMetadata {
   if (metadata.width <= 0 || metadata.height <= 0) {
     throw rastermillError("RASTERMILL_UNDECODABLE", "Invalid image dimensions");
   }
-  if (resize.fit === "fill") {
-    if (resize.width === undefined || resize.height === undefined) {
-      throw rastermillError(
-        "RASTERMILL_BAD_OPTION",
-        "resize.width and resize.height are required when resize.fit is fill",
-      );
+  const { width, height, fit } = resize;
+  if (fit === "fill") {
+    if (!resize.enlarge && (width > metadata.width || height > metadata.height)) {
+      return metadata;
     }
-    if (!resize.enlarge && (resize.width > metadata.width || resize.height > metadata.height)) {
-      return { width: metadata.width, height: metadata.height };
-    }
-    return { width: resize.width, height: resize.height };
+    return { width, height };
   }
-
-  const box = resizeBox(resize);
-  if (!box) {
-    return { width: metadata.width, height: metadata.height };
-  }
-  const boxWidth = box.width === 0 ? undefined : box.width;
-  const boxHeight = box.height === 0 ? undefined : box.height;
-  const widthScale = boxWidth === undefined ? Number.POSITIVE_INFINITY : boxWidth / metadata.width;
-  const heightScale =
-    boxHeight === undefined ? Number.POSITIVE_INFINITY : boxHeight / metadata.height;
+  if (width === undefined && height === undefined) return metadata;
+  const widthScale = width === undefined ? Infinity : width / metadata.width;
+  const heightScale = height === undefined ? Infinity : height / metadata.height;
   const requestedScale =
     resize.fit === "cover" ? Math.max(widthScale, heightScale) : Math.min(widthScale, heightScale);
   const scale = resize.enlarge ? requestedScale : Math.min(1, requestedScale);
@@ -1569,11 +1492,7 @@ function croppedDimensions(scaled: ImageMetadata, resize: NormalizedResizeOption
   if (resize.fit !== "cover") {
     return scaled;
   }
-  const box = resizeBox(resize);
-  if (!box || box.width <= 0 || box.height <= 0) {
-    return scaled;
-  }
-  const boxAspect = box.width / box.height;
+  const boxAspect = resize.width / resize.height;
   const scaledAspect = scaled.width / scaled.height;
   if (scaledAspect > boxAspect) {
     return {
@@ -1588,22 +1507,12 @@ function croppedDimensions(scaled: ImageMetadata, resize: NormalizedResizeOption
 }
 
 function normalizeDimensionLimits(limits: ImageDimensionLimits): ImageDimensionLimits {
-  const normalized = {
-    ...(limits.maxWidth === undefined
-      ? {}
-      : { maxWidth: normalizePositiveInteger(limits.maxWidth, "limits.maxWidth") }),
-    ...(limits.maxHeight === undefined
-      ? {}
-      : { maxHeight: normalizePositiveInteger(limits.maxHeight, "limits.maxHeight") }),
-    ...(limits.maxPixels === undefined
-      ? {}
-      : { maxPixels: normalizePositiveInteger(limits.maxPixels, "limits.maxPixels") }),
-  };
-  if (
-    normalized.maxWidth === undefined &&
-    normalized.maxHeight === undefined &&
-    normalized.maxPixels === undefined
-  ) {
+  const normalized: ImageDimensionLimits = {};
+  for (const key of ["maxWidth", "maxHeight", "maxPixels"] as const) {
+    const value = limits[key];
+    if (value !== undefined) normalized[key] = normalizePositiveInteger(value, `limits.${key}`);
+  }
+  if (Object.keys(normalized).length === 0) {
     throw rastermillError(
       "RASTERMILL_BAD_OPTION",
       "encode limits require at least one dimension limit",
@@ -1688,8 +1597,7 @@ function resizePhotonImage(
       resized = photon.resize(image, size.width, size.height, photon.SamplingFilter.Lanczos3);
       image.free();
     }
-    const box = resizeBox(resize);
-    if (resize.fit === "cover" && box && box.width > 0 && box.height > 0) {
+    if (resize.fit === "cover") {
       const target = croppedDimensions(size, resize);
       const cropWidth = Math.min(target.width, resized.get_width());
       const cropHeight = Math.min(target.height, resized.get_height());
@@ -1824,21 +1732,23 @@ function classifyBackendError(error: unknown): "unavailable" | "undecodable" | "
   }
   const detail = messages.join("\n").toLowerCase();
   if (
-    detail.includes("cannot decode") ||
-    detail.includes("decode delegate") ||
-    detail.includes("decoder not found") ||
-    detail.includes("not available") ||
-    detail.includes("command not found") ||
-    detail.includes("cannot extract image from file") ||
-    detail.includes("does not convert heic") ||
-    detail.includes("enoent") ||
-    detail.includes("photon did not expose") ||
-    detail.includes("cannot find package '@silvia-odwyer/photon-node'") ||
-    detail.includes('cannot find package "@silvia-odwyer/photon-node"') ||
-    detail.includes("cannot find module '@silvia-odwyer/photon-node'") ||
-    detail.includes('cannot find module "@silvia-odwyer/photon-node"') ||
-    detail.includes("support for this compression format has not been built in") ||
-    detail.includes("unsupported image format")
+    [
+      "cannot decode",
+      "decode delegate",
+      "decoder not found",
+      "not available",
+      "command not found",
+      "cannot extract image from file",
+      "does not convert heic",
+      "enoent",
+      "photon did not expose",
+      "cannot find package '@silvia-odwyer/photon-node'",
+      'cannot find package "@silvia-odwyer/photon-node"',
+      "cannot find module '@silvia-odwyer/photon-node'",
+      'cannot find module "@silvia-odwyer/photon-node"',
+      "support for this compression format has not been built in",
+      "unsupported image format",
+    ].some((message) => detail.includes(message))
   )
     return "unavailable";
   return [
@@ -1919,38 +1829,14 @@ async function resolveExecutableFromPath(command: string): Promise<string | null
 async function resolveExternalTool(
   backend: Exclude<ImageBackend, "photon">,
   options: ResolvedOptions,
-): Promise<ExternalImageTool | null> {
-  if (backend === "sips") {
-    const sips = await options.commandResolver("sips");
-    return sips && process.platform === "darwin"
-      ? { backend, flavor: "sips", command: sips }
-      : null;
+) {
+  for (const flavor of EXTERNAL_COMMANDS[backend]) {
+    // Windows ships an unrelated convert.exe.
+    if (flavor === "convert" && process.platform === "win32") continue;
+    const command = await options.commandResolver(flavor);
+    if (command) return { flavor, command };
   }
-  if (backend === "windows-native") {
-    const powershell = await options.commandResolver("powershell");
-    return powershell && process.platform === "win32"
-      ? { backend, flavor: "powershell", command: powershell }
-      : null;
-  }
-  if (backend === "imagemagick") {
-    const magick = await options.commandResolver("magick");
-    if (magick) {
-      return { backend, flavor: "magick", command: magick };
-    }
-    if (process.platform !== "win32") {
-      const convert = await options.commandResolver("convert");
-      if (convert) {
-        return { backend, flavor: "convert", command: convert };
-      }
-    }
-    return null;
-  }
-  if (backend === "graphicsmagick") {
-    const gm = await options.commandResolver("gm");
-    return gm ? { backend, flavor: "gm", command: gm } : null;
-  }
-  const ffmpeg = await options.commandResolver("ffmpeg");
-  return ffmpeg ? { backend, flavor: "ffmpeg", command: ffmpeg } : null;
+  return null;
 }
 
 function resolveTempPrefix(options: ResolvedOptions): string {
@@ -1998,19 +1884,6 @@ async function runTool(
   signal?.throwIfAborted();
 }
 
-function firstImageScene(input: string): string {
-  return `${input}[0]`;
-}
-
-async function runConvertTool(
-  tool: Extract<ExternalImageTool, { flavor: "magick" | "convert" | "gm" }>,
-  args: string[],
-  options: ResolvedOptions,
-  signal?: AbortSignal,
-): Promise<void> {
-  await runTool(tool.command, tool.flavor === "gm" ? ["convert", ...args] : args, options, signal);
-}
-
 function buildFfmpegResizeFilter(target: ImageMetadata, fit: ResizeFit): string {
   if (fit === "cover") {
     return `scale=w=${target.width}:h=${target.height}:force_original_aspect_ratio=increase,crop=w=${target.width}:h=${target.height}`;
@@ -2026,11 +1899,7 @@ function convertResizeArgs(native: NativeEncodeOptions): string[] {
   return ["-resize", `${size}!`];
 }
 
-function convertStripArgs(): string[] {
-  return ["-strip"];
-}
-
-function ffmpegTransformArgs(buffer: Buffer, native: NativeEncodeOptions, resize: boolean) {
+function ffmpegTransformArgs(buffer: Buffer, native: NativeEncodeOptions) {
   const tiff = readTiffEncodedPage(buffer);
   const orientation = native.autoOrient === false ? null : tiff?.orientation;
   const filters: string[] = [];
@@ -2057,7 +1926,7 @@ function ffmpegTransformArgs(buffer: Buffer, native: NativeEncodeOptions, resize
       filters.push("transpose=cclock");
       break;
   }
-  if (resize) {
+  if (native.resize) {
     filters.push(buildFfmpegResizeFilter(native.target, native.fit));
   }
   return {
@@ -2088,7 +1957,7 @@ function sipsOrientationArgs(orientation: number): string[] {
 }
 
 async function sipsApplyOrientation(
-  tool: Extract<ExternalImageTool, { flavor: "sips" }>,
+  command: string,
   buffer: Buffer,
   options: ResolvedOptions,
   signal?: AbortSignal,
@@ -2101,7 +1970,7 @@ async function sipsApplyOrientation(
   return await withImageTemp(options, async (workspace) => {
     const input = await workspace.write("in.img", buffer);
     const output = workspace.path("out.jpg");
-    await runTool(tool.command, [...args, input, "--out", output], options, signal);
+    await runTool(command, [...args, input, "--out", output], options, signal);
     return await workspace.read("out.jpg");
   });
 }
@@ -2200,12 +2069,12 @@ try {
 `;
 
 async function windowsNativeResize(
-  tool: Extract<ExternalImageTool, { flavor: "powershell" }>,
+  command: string,
   buffer: Buffer,
   native: NativeEncodeOptions,
-  format: "jpeg" | "png",
   options: ResolvedOptions,
 ): Promise<Buffer> {
+  const { format } = native;
   const probe = probeBufferHeader(buffer);
   if (probe?.format === "heif" || probe?.format === "avif") {
     throw new Error("Windows native image backend does not convert HEIC to JPEG");
@@ -2222,7 +2091,7 @@ async function windowsNativeResize(
     const outputName = format === "png" ? "out.png" : "out.jpg";
     const output = workspace.path(outputName);
     await runTool(
-      tool.command,
+      command,
       [
         "-NoProfile",
         "-NonInteractive",
@@ -2232,7 +2101,7 @@ async function windowsNativeResize(
         scriptPath,
         input,
         output,
-        String(clampInteger(native.quality ?? DEFAULT_JPEG_QUALITY, 1, 100)),
+        String(native.quality),
         format,
         String(native.target.width),
         String(native.target.height),
@@ -2247,26 +2116,31 @@ async function windowsNativeResize(
   });
 }
 
-async function externalToJpeg(
+async function encodeExternal(
   backend: Exclude<ImageBackend, "photon">,
   buffer: Buffer,
   native: NativeEncodeOptions,
   options: ResolvedOptions,
-  resize: boolean,
 ): Promise<Buffer> {
+  const { format, quality, resize } = native;
   const tool = await resolveExternalTool(backend, options);
   if (!tool) {
-    throw new Error(`Image backend ${backend} is not available`);
+    const suffix =
+      format === "jpeg" ? "" : format === "png" ? " for PNG encoding" : " for WebP encoding";
+    throw new Error(`Image backend ${backend} is not available${suffix}`);
   }
-  const quality = clampInteger(native.quality ?? DEFAULT_JPEG_QUALITY, 1, 100);
-  if (tool.flavor === "sips") {
-    return await withImageTemp(options, async (workspace) => {
-      const oriented =
-        native.autoOrient === false
-          ? buffer
-          : await sipsApplyOrientation(tool, buffer, options, native.signal);
-      const input = await workspace.write("in.img", oriented);
-      const output = workspace.path("out.jpg");
+  if (tool.flavor === "powershell") {
+    return await windowsNativeResize(tool.command, buffer, native, options);
+  }
+  return await withImageTemp(options, async (workspace) => {
+    const source =
+      tool.flavor === "sips" && native.autoOrient
+        ? await sipsApplyOrientation(tool.command, buffer, options, native.signal)
+        : buffer;
+    const input = await workspace.write("in.img", source);
+    const outputName = format === "jpeg" ? "out.jpg" : format === "webp" ? "out.webp" : "out.png";
+    const output = workspace.path(outputName);
+    if (tool.flavor === "sips") {
       const resizeArgs = !resize
         ? []
         : native.fit === "cover"
@@ -2292,78 +2166,12 @@ async function externalToJpeg(
         output,
       ];
       await runTool(tool.command, args, options, native.signal);
-      return await workspace.read("out.jpg");
-    });
-  }
-  if (tool.flavor === "powershell") {
-    return await windowsNativeResize(tool, buffer, native, "jpeg", options);
-  }
-  return await encodeLossyWithTool(tool, buffer, native, options, "jpeg", quality, resize);
-}
-
-async function externalToPng(
-  backend: Exclude<ImageBackend, "photon" | "sips" | "ffmpeg">,
-  buffer: Buffer,
-  native: NativeEncodeOptions,
-  options: ResolvedOptions,
-): Promise<Buffer> {
-  const tool = await resolveExternalTool(backend, options);
-  if (!tool || tool.flavor === "ffmpeg" || tool.flavor === "sips") {
-    throw new Error(`Image backend ${backend} is not available for PNG encoding`);
-  }
-  if (tool.flavor === "powershell") {
-    return await windowsNativeResize(tool, buffer, native, "png", options);
-  }
-  return await withImageTemp(options, async (workspace) => {
-    const input = await workspace.write("in.img", buffer);
-    const output = workspace.path("out.png");
-    const args = [firstImageScene(input), ...convertResizeArgs(native)];
-    if (native.autoOrient !== false) {
-      args.splice(1, 0, "-auto-orient");
-    }
-    if (native.compressionLevel !== undefined && tool.flavor !== "gm") {
-      args.push("-define", `png:compression-level=${clampInteger(native.compressionLevel, 0, 9)}`);
-    }
-    args.push(...convertStripArgs());
-    args.push(output);
-    await runConvertTool(tool, args, options, native.signal);
-    return await workspace.read("out.png");
-  });
-}
-
-async function externalToWebp(
-  backend: Exclude<ImageBackend, "photon" | "sips" | "windows-native">,
-  buffer: Buffer,
-  native: NativeEncodeOptions,
-  options: ResolvedOptions,
-): Promise<Buffer> {
-  const tool = await resolveExternalTool(backend, options);
-  if (!tool || tool.flavor === "sips" || tool.flavor === "powershell") {
-    throw new Error(`Image backend ${backend} is not available for WebP encoding`);
-  }
-  const quality = clampInteger(native.quality ?? DEFAULT_JPEG_QUALITY, 1, 100);
-  return await encodeLossyWithTool(tool, buffer, native, options, "webp", quality, true);
-}
-
-async function encodeLossyWithTool(
-  tool: Extract<ExternalImageTool, { backend: "imagemagick" | "graphicsmagick" | "ffmpeg" }>,
-  buffer: Buffer,
-  native: NativeEncodeOptions,
-  options: ResolvedOptions,
-  format: "jpeg" | "webp",
-  quality: number,
-  resize: boolean,
-): Promise<Buffer> {
-  return await withImageTemp(options, async (workspace) => {
-    const input = await workspace.write("in.img", buffer);
-    const outputName = format === "jpeg" ? "out.jpg" : "out.webp";
-    const output = workspace.path(outputName);
-    if (tool.flavor === "ffmpeg") {
+    } else if (tool.flavor === "ffmpeg") {
       const qualityArgs =
         format === "jpeg"
           ? ["-q:v", String(clampInteger(31 - quality * 0.29, 2, 31))]
           : ["-quality", String(quality)];
-      const transform = ffmpegTransformArgs(buffer, native, resize);
+      const transform = ffmpegTransformArgs(buffer, native);
       await runTool(
         tool.command,
         [
@@ -2385,15 +2193,21 @@ async function encodeLossyWithTool(
       );
     } else {
       const args = [
-        firstImageScene(input),
-        ...(native.autoOrient === false ? [] : ["-auto-orient"]),
+        ...(tool.flavor === "gm" ? ["convert"] : []),
+        `${input}[0]`,
+        ...(native.autoOrient ? ["-auto-orient"] : []),
         ...(resize ? convertResizeArgs(native) : []),
-        ...convertStripArgs(),
-        "-quality",
-        String(quality),
-        output,
       ];
-      await runConvertTool(tool, args, options, native.signal);
+      if (format === "png" && native.compressionLevel !== undefined && tool.flavor !== "gm") {
+        args.push(
+          "-define",
+          `png:compression-level=${clampInteger(native.compressionLevel, 0, 9)}`,
+        );
+      }
+      args.push("-strip");
+      if (format !== "png") args.push("-quality", String(quality));
+      args.push(output);
+      await runTool(tool.command, args, options, native.signal);
     }
     return await workspace.read(outputName);
   });
@@ -2460,6 +2274,10 @@ function stripJpegMetadata(data: Buffer): Buffer {
     offset = segmentEnd;
   }
   return chunks.length === 1 ? data : Buffer.concat(chunks);
+}
+
+function isEncodedImageFormat(format: unknown): format is EncodedImageFormat {
+  return format === "jpeg" || format === "png" || format === "webp";
 }
 
 function mimeTypeForEncodedFormat(format: EncodedImageFormat): EncodedImage["mimeType"] {
@@ -2550,26 +2368,30 @@ function encodeAutoOptions(
 function encodeAutoFormatOptions(
   formatOptions: EncodeFormatPreference,
   options: AutoPolicyEncodeOptions,
-): SpecificEncodeOptions {
+): BudgetEncodeOptions {
   return {
     ...formatOptions,
     ...(options.resize === undefined ? {} : { resize: options.resize }),
     ...(options.autoOrient === undefined ? {} : { autoOrient: options.autoOrient }),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
     ...(options.metadata === undefined ? {} : { metadata: options.metadata }),
-  };
-}
-
-function encodeAutoWithinBytesOptions(
-  formatOptions: EncodeFormatPreference,
-  options: AutoPolicyEncodeOptions,
-): BudgetEncodeOptions {
-  return {
-    ...encodeAutoFormatOptions(formatOptions, options),
     ...(options.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
     ...(options.maxBase64Bytes === undefined ? {} : { maxBase64Bytes: options.maxBase64Bytes }),
     ...(options.search === undefined ? {} : { search: options.search }),
   };
+}
+
+function searchSettings(options: BudgetEncodeOptions) {
+  const { search } = options;
+  if (options.format === "png") {
+    const levels = search?.compressionLevel?.length
+      ? search.compressionLevel
+      : DEFAULT_PNG_COMPRESSION_LEVELS;
+    return levels.map((compressionLevel) => ({ compressionLevel }));
+  }
+  if (search?.quality?.length) return search.quality.map((quality) => ({ quality }));
+  if (options.format === "webp" && options.quality === undefined) return [{}];
+  return [DEFAULT_JPEG_QUALITY, 75, 65, 55, 45, 35].map((quality) => ({ quality }));
 }
 
 function resizeForSearchMaxSide(
@@ -2669,10 +2491,6 @@ function bestChosen(
   };
 }
 
-function normalizeEncodeOptions(options: EncodeOptions | undefined): EncodeOptions {
-  return { ...(options ?? { format: "auto" }) };
-}
-
 function isAutoEncodeOptions(options: EncodeOptions): options is AutoEncodeOptions {
   return options.format === undefined || options.format === "auto";
 }
@@ -2730,7 +2548,7 @@ function createProcessor(options: ResolvedOptions): Rastermill {
           hasTransparentPixels: false,
         };
       }
-      if (!allowsInternalBackend(options)) {
+      if (options.execution === "external") {
         throw new RastermillUnavailableError(
           "transparency",
           "Internal image processing is disabled for transparency inspection",
@@ -2754,7 +2572,7 @@ function createProcessor(options: ResolvedOptions): Rastermill {
     },
 
     async encode(input, rawOptions) {
-      const encodeOptions = normalizeEncodeOptions(rawOptions);
+      const encodeOptions: EncodeOptions = { ...rawOptions };
       encodeOptions.signal?.throwIfAborted();
       const buffer = toBuffer(input);
       if (isAutoEncodeOptions(encodeOptions)) {
@@ -2777,30 +2595,18 @@ function createProcessor(options: ResolvedOptions): Rastermill {
             options.maxInputPixels,
           )
         : undefined;
-      const {
-        limits: _limits,
-        maxBytes,
-        maxBase64Bytes,
-        search,
-        ...specificOptions
-      } = encodeOptions;
-      const exactOptions = {
-        ...specificOptions,
-        ...(resize === undefined ? {} : { resize }),
-      } satisfies SpecificEncodeOptions;
-      if (maxBytes !== undefined || maxBase64Bytes !== undefined) {
-        return await rastermill.encodeWithBudget(buffer, {
-          ...exactOptions,
-          ...(maxBytes === undefined ? {} : { maxBytes }),
-          ...(maxBase64Bytes === undefined ? {} : { maxBase64Bytes }),
-          ...(search === undefined ? {} : { search }),
-        });
+      const exactOptions = resize === undefined ? encodeOptions : { ...encodeOptions, resize };
+      if (hasByteBudget(exactOptions)) {
+        return await rastermill.encodeWithBudget(buffer, exactOptions);
       }
       return await rastermill.encodeDirect(buffer, exactOptions);
     },
 
     async encodeDirect(buffer, encodeOptions) {
       encodeOptions.signal?.throwIfAborted();
+      if (!isEncodedImageFormat(encodeOptions.format)) {
+        throw rastermillError("RASTERMILL_BAD_OPTION", "Output format must be jpeg, png, or webp");
+      }
       const header = assertHeaderPixelBudget(buffer, options.maxInputPixels);
       const bmpDisposition = readBmpEncodeDisposition(buffer);
       if (bmpDisposition === "invalid") {
@@ -2867,70 +2673,41 @@ function createProcessor(options: ResolvedOptions): Rastermill {
                 }
                 return encodedImage(Buffer.from(resized.get_bytes_webp()), "webp", "stripped");
               }
-              if (encodeOptions.format === "png") {
-                return encodedImage(
-                  encodePngRgba(
-                    resized.get_raw_pixels(),
-                    resized.get_width(),
-                    resized.get_height(),
-                    encodeOptions.compressionLevel ?? DEFAULT_PNG_COMPRESSION_LEVEL,
-                  ),
-                  "png",
-                  "stripped",
-                );
-              }
+              return encodedImage(
+                encodePngRgba(
+                  resized.get_raw_pixels(),
+                  resized.get_width(),
+                  resized.get_height(),
+                  encodeOptions.compressionLevel ?? DEFAULT_PNG_COMPRESSION_LEVEL,
+                ),
+                "png",
+                "stripped",
+              );
             } finally {
               resized.free();
             }
           }
+          const { format, autoOrient, signal } = encodeOptions;
+          const quality =
+            format === "png"
+              ? DEFAULT_JPEG_QUALITY
+              : (encodeOptions.quality ?? DEFAULT_JPEG_QUALITY);
           const native: NativeEncodeOptions = {
             target,
             scaledTarget,
             fit: resize.fit,
-            ...(encodeOptions.autoOrient === undefined
-              ? {}
-              : { autoOrient: encodeOptions.autoOrient }),
-            ...(encodeOptions.signal === undefined ? {} : { signal: encodeOptions.signal }),
+            format,
+            resize: format !== "jpeg" || encodeOptions.resize !== undefined,
+            quality: clampInteger(quality, 1, 100),
+            compressionLevel: format === "png" ? encodeOptions.compressionLevel : undefined,
+            autoOrient: autoOrient !== false,
+            signal,
           };
-          if (encodeOptions.format === "png") {
-            if (encodeOptions.compressionLevel !== undefined)
-              native.compressionLevel = encodeOptions.compressionLevel;
-          } else if (encodeOptions.quality !== undefined) {
-            native.quality = encodeOptions.quality;
-          }
-          const nativeBackend = backend as Exclude<ImageBackend, "photon">;
-          if (encodeOptions.format === "jpeg") {
-            const jpeg = await externalToJpeg(
-              nativeBackend,
-              buffer,
-              native,
-              options,
-              encodeOptions.resize !== undefined,
-            );
-            return encodedImage(jpeg, "jpeg", "stripped");
-          }
-          if (encodeOptions.format === "webp") {
-            if (backend === "imagemagick" || backend === "graphicsmagick" || backend === "ffmpeg") {
-              return encodedImage(
-                await externalToWebp(backend, buffer, native, options),
-                "webp",
-                "stripped",
-              );
-            }
-            throw new Error(`Image backend ${backend} is not available for WebP encoding`);
-          }
-          if (
-            backend === "windows-native" ||
-            backend === "imagemagick" ||
-            backend === "graphicsmagick"
-          ) {
-            return encodedImage(
-              await externalToPng(backend, buffer, native, options),
-              "png",
-              "stripped",
-            );
-          }
-          throw new Error(`Image backend ${backend} is not available for PNG encoding`);
+          return encodedImage(
+            await encodeExternal(backend, buffer, native, options),
+            format,
+            "stripped",
+          );
         },
       );
       encodeOptions.signal?.throwIfAborted();
@@ -2952,58 +2729,28 @@ function createProcessor(options: ResolvedOptions): Rastermill {
       const maxSides = encodeOptions.search?.maxSide?.length
         ? [...encodeOptions.search.maxSide]
         : defaultSearchMaxSides(encodeOptions.resize, orientedMetadata);
-      const qualities = encodeOptions.search?.quality?.length
-        ? [...encodeOptions.search.quality]
-        : encodeOptions.format === "webp" && encodeOptions.quality === undefined
-          ? [undefined]
-          : [85, 75, 65, 55, 45, 35];
-      const compressionLevels = encodeOptions.search?.compressionLevel?.length
-        ? [...encodeOptions.search.compressionLevel]
-        : [...DEFAULT_PNG_COMPRESSION_LEVELS];
+      const settings = searchSettings(encodeOptions);
       let smallest: BudgetEncodedImage | null = null;
       let firstEncodeError: unknown;
       for (const side of maxSides) {
-        for (const quality of encodeOptions.format === "jpeg" || encodeOptions.format === "webp"
-          ? qualities
-          : [undefined]) {
-          for (const compressionLevel of encodeOptions.format === "png"
-            ? compressionLevels
-            : [undefined]) {
-            try {
-              const nextResize = resizeForSearchMaxSide(
-                encodeOptions.resize,
-                side,
-                orientedMetadata,
-              );
-              const tuning = {
-                ...(quality === undefined ? {} : { quality }),
-                ...(compressionLevel === undefined ? {} : { compressionLevel }),
-              };
-              const out = await rastermill.encodeDirect(buffer, {
-                ...encodeOptions,
-                ...tuning,
-                resize: nextResize,
-              });
-              const withinBudget = out.bytes <= maxBytes;
-              const candidate = {
-                ...out,
-                withinBudget,
-                chosen: {
-                  ...out.chosen,
-                  maxSide: side,
-                  ...tuning,
-                },
-              };
-              if (!smallest || candidate.bytes < smallest.bytes) {
-                smallest = candidate;
-              }
-              if (withinBudget) {
-                return candidate;
-              }
-            } catch (error) {
-              encodeOptions.signal?.throwIfAborted();
-              firstEncodeError ??= error;
-            }
+        for (const tuning of settings) {
+          try {
+            const resize = resizeForSearchMaxSide(encodeOptions.resize, side, orientedMetadata);
+            const out = await rastermill.encodeDirect(buffer, {
+              ...encodeOptions,
+              ...tuning,
+              resize,
+            });
+            const candidate = {
+              ...out,
+              withinBudget: out.bytes <= maxBytes,
+              chosen: { ...out.chosen, maxSide: side, ...tuning },
+            };
+            if (candidate.withinBudget) return candidate;
+            if (!smallest || candidate.bytes < smallest.bytes) smallest = candidate;
+          } catch (error) {
+            encodeOptions.signal?.throwIfAborted();
+            firstEncodeError ??= error;
           }
         }
       }
@@ -3033,24 +2780,18 @@ function createProcessor(options: ResolvedOptions): Rastermill {
           ? "flattened"
           : "not-present";
 
+      const firstOptions = encodeAutoFormatOptions(firstFormat, encodeOptions);
       if (!hasByteBudget(encodeOptions)) {
-        const out = await rastermill.encodeDirect(
-          buffer,
-          encodeAutoFormatOptions(firstFormat, encodeOptions),
-        );
-        return bestChosen(out, firstTransparency);
+        return bestChosen(await rastermill.encodeDirect(buffer, firstOptions), firstTransparency);
       }
 
-      const first = await rastermill.encodeWithBudget(
-        buffer,
-        encodeAutoWithinBytesOptions(firstFormat, encodeOptions),
-      );
+      const first = await rastermill.encodeWithBudget(buffer, firstOptions);
       if (!useTransparent || first.withinBudget || encodeOptions.transparency === "preserve") {
         return bestChosen(first, firstTransparency);
       }
       const flattened = await rastermill.encodeWithBudget(
         buffer,
-        encodeAutoWithinBytesOptions(encodeOptions.opaque, encodeOptions),
+        encodeAutoFormatOptions(encodeOptions.opaque, encodeOptions),
       );
       return bestChosen(flattened, alpha.hasAlphaChannel ? "flattened" : "not-present");
     },
@@ -3072,7 +2813,7 @@ function createProcessor(options: ResolvedOptions): Rastermill {
         encodeOptions.transparency !== "flatten" &&
         header
       ) {
-        if (header.format === "jpeg" || header.format === "png" || header.format === "webp") {
+        if (isEncodedImageFormat(header.format)) {
           const out = await rastermill.encodeDirect(buffer, {
             format: header.format,
             ...(encodeOptions.autoOrient === undefined

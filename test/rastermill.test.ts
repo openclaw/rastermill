@@ -237,25 +237,18 @@ async function withImageTool(
 ): Promise<void> {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "rastermill-tool-"));
   try {
-    const script = path.join(tmp, `${name}.cjs`);
     const log = path.join(tmp, "args.jsonl");
-    await writeFile(
-      script,
-      [
-        "#!/usr/bin/env node",
-        "const fs = require('node:fs');",
-        "const args = process.argv.slice(2);",
-        `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');`,
-        "const output = args.at(-1);",
-        `const jpeg = ${JSON.stringify(outputs.jpeg?.toString("base64") ?? "")};`,
-        `const png = ${JSON.stringify(outputs.png?.toString("base64") ?? "")};`,
-        `const webp = ${JSON.stringify(outputs.webp?.toString("base64") ?? "")};`,
-        "const payload = output.endsWith('.webp') ? webp : output.endsWith('.png') ? png : jpeg;",
-        "fs.writeFileSync(output, Buffer.from(payload, 'base64'));",
-      ].join("\n"),
-      "utf8",
-    );
-    await chmod(script, 0o755);
+    const script = await writeHostCommand(tmp, name, [
+      "const fs = require('node:fs');",
+      "const args = process.argv.slice(2);",
+      `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');`,
+      "const output = args.at(-1);",
+      `const jpeg = ${JSON.stringify(outputs.jpeg?.toString("base64") ?? "")};`,
+      `const png = ${JSON.stringify(outputs.png?.toString("base64") ?? "")};`,
+      `const webp = ${JSON.stringify(outputs.webp?.toString("base64") ?? "")};`,
+      "const payload = output.endsWith('.webp') ? webp : output.endsWith('.png') ? png : jpeg;",
+      "fs.writeFileSync(output, Buffer.from(payload, 'base64'));",
+    ]);
     await run(script, log);
   } finally {
     await rm(tmp, { recursive: true, force: true });
@@ -1558,7 +1551,7 @@ describe("Rastermill", () => {
     expect(result.data.equals(source)).toBe(true);
   });
 
-  it("flattens opaque RGBA images in auto encode prefer mode", async () => {
+  it("flattens opaque RGBA images in auto mode", async () => {
     const rastermill = createRastermill();
     const source = rgbaImage(32, 32, 255);
 
@@ -1609,6 +1602,22 @@ describe("Rastermill", () => {
       chosen: { transparency: "flattened" },
     });
   });
+
+  it.each([
+    { format: "jpeg", tuning: { quality: 71 } },
+    { format: "png", tuning: { compressionLevel: 3 } },
+  ] as const)(
+    "uses only the $format search axis and skips invalid sides",
+    async ({ format, tuning }) => {
+      const out = await createRastermill({ execution: "internal" }).encode(rgbaImage(8, 4), {
+        format,
+        maxBytes: 10000,
+        search: { maxSide: [0, 6, 4], quality: [71, 55], compressionLevel: [3, 8] },
+      });
+      expect(out.chosen).toEqual({ format, maxSide: 6, ...tuning });
+      expect(out).toMatchObject({ width: 6, height: 3, withinBudget: true });
+    },
+  );
 
   it("lets byte-budget search shrink below dimension limits", async () => {
     const rastermill = createRastermill();
@@ -2272,21 +2281,14 @@ describe("Rastermill", () => {
   it("searches quality when encoding WebP within a byte budget", async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), "rastermill-webp-budget-"));
     try {
-      const script = path.join(tmp, "magick.cjs");
-      await writeFile(
-        script,
-        [
-          "#!/usr/bin/env node",
-          "const fs = require('node:fs');",
-          "const args = process.argv.slice(2);",
-          "const quality = Number(args[args.indexOf('-quality') + 1]);",
-          `const header = Buffer.from(${JSON.stringify(losslessWebpHeader(4, 4, false).toString("base64"))}, 'base64');`,
-          "const padding = Buffer.alloc(quality > 60 ? 500 : 20);",
-          "fs.writeFileSync(process.argv.at(-1), Buffer.concat([header, padding]));",
-        ].join("\n"),
-        "utf8",
-      );
-      await chmod(script, 0o755);
+      const script = await writeHostCommand(tmp, "magick", [
+        "const fs = require('node:fs');",
+        "const args = process.argv.slice(2);",
+        "const quality = Number(args[args.indexOf('-quality') + 1]);",
+        `const header = Buffer.from(${JSON.stringify(losslessWebpHeader(4, 4, false).toString("base64"))}, 'base64');`,
+        "const padding = Buffer.alloc(quality > 60 ? 500 : 20);",
+        "fs.writeFileSync(process.argv.at(-1), Buffer.concat([header, padding]));",
+      ]);
       const rastermill = createRastermill({
         commandResolver: (command) => (command === "magick" ? script : null),
       });
@@ -2505,6 +2507,18 @@ describe("Rastermill", () => {
     ).rejects.toMatchObject({ code: "RASTERMILL_OUTPUT_TOO_LARGE" });
   });
 
+  it.each([
+    { format: "gif" as never },
+    { opaque: { format: "bmp" as never }, transparency: "flatten" as const },
+  ])("rejects unsupported output formats before resolving tools: %j", async (options) => {
+    const commandResolver = vi.fn<() => null>(() => null);
+    const client = createRastermill({ execution: "external", commandResolver });
+    await expect(client.encode(rgbaImage(2, 2), options)).rejects.toMatchObject({
+      code: "RASTERMILL_BAD_OPTION",
+    });
+    expect(commandResolver).not.toHaveBeenCalled();
+  });
+
   it("uses typed errors for invalid options", async () => {
     const rastermill = createRastermill();
 
@@ -2513,9 +2527,9 @@ describe("Rastermill", () => {
     expect(() => createRastermill({ temp: { rootDir: "  " } })).toThrow(/rootDir/);
     expect(() => createRastermill({ temp: { prefix: "" } })).toThrow(/prefix/);
     expect(() => createRastermill({ temp: { prefix: "nested/path" } })).toThrow(/prefix/);
-    await expect(
-      rastermill.encode(rgbaImage(8, 8), { format: "png", resize: { maxSide: 0 } }),
-    ).rejects.toBeInstanceOf(RastermillError);
+    const badResize = rastermill.encode(rgbaImage(8, 8), { format: "png", resize: { maxSide: 0 } });
+    await expect(badResize).rejects.toBeInstanceOf(RastermillError);
+    await expect(badResize).rejects.toMatchObject({ code: "RASTERMILL_BAD_OPTION" });
     await expect(
       rastermill.encode(rgbaImage(8, 8), { format: "png", resize: { maxSide: 0 } }),
     ).rejects.toMatchObject({ code: "RASTERMILL_BAD_OPTION" });

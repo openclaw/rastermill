@@ -2,14 +2,10 @@
 
 ![Rastermill banner](docs/assets/readme-banner.jpg)
 
-Fast, portable image processing for Node agents.
+Inspect, resize and convert images in Node.js 22 or later. Rastermill uses
+Photon in process and can fall back to native codecs.
 
-Rastermill provides a small image-processing API for server-side Node code. It uses
-Photon for fast in-process image work and can fall back to native tools such as
-`sips`, ImageMagick, GraphicsMagick, or ffmpeg for formats that need external
-codec support.
-
-Docs: <https://rastermill.com/>
+[API documentation](https://rastermill.com/)
 
 ```ts
 import { createRastermill } from "rastermill";
@@ -28,16 +24,12 @@ const jpeg = await rastermill.encode(imageBuffer, {
   resize: { maxSide: 1600 },
   quality: 85,
 });
-// => { data, format: "jpeg", mimeType: "image/jpeg", width, height, bytes, metadata: "stripped", resized, chosen }
+// => { data, format: "jpeg", mimeType: "image/jpeg", width, height, bytes, base64Bytes, metadata: "stripped", resized, chosen }
 ```
 
 ## API
 
-```ts
-const rastermill = createRastermill(options);
-```
-
-The API is three methods:
+Each method accepts a `Buffer`, `Uint8Array` or `ArrayBuffer`.
 
 - `probe(input)` — read `format`, `width`, `height`, `bytes`, `hasAlpha`, and `orientation` from the header, without a full decode.
 - `transparency(input)` — decode common raster formats and report `hasAlphaChannel` separately from `hasTransparentPixels`.
@@ -50,12 +42,18 @@ default-configured instance:
 import { probe, transparency, encode } from "rastermill";
 ```
 
-A straight format conversion (e.g. HEIC/AVIF → JPEG) is just `encode(input, { format: "jpeg" })` with no `resize`. JPEG EXIF orientation and primary-image HEIF/AVIF `irot`/`imir` transforms are detected for probing and output geometry. Rastermill applies them explicitly with the macOS `sips` backend; other native decoders retain their existing container-transform behavior. Pass `autoOrient: false` to skip explicit orientation work.
+To convert HEIC or AVIF to JPEG at the original size, use
+`encode(input, { format: "jpeg" })`. Rastermill reads JPEG EXIF orientation and
+HEIF/AVIF primary-image transforms for probing and output geometry. On macOS,
+Rastermill applies them explicitly with `sips`. Other native decoders handle
+container transforms themselves. Pass `autoOrient: false` to skip explicit
+orientation work.
 
-Encoded outputs strip metadata by default. `metadata: "preserve"` only preserves
-metadata when Rastermill can return the original bytes unchanged; Photon does not
-expose EXIF/GPS/ICC/XMP read, write, or copy APIs, so any real transform strips
-metadata and reports `metadata: "stripped"`.
+Re-encoding strips metadata. `metadata: "preserve"` can keep metadata only when
+Rastermill returns unchanged bytes. Automatic encoding with [dimension
+limits](https://rastermill.com/encode.html#dimension-limits) defaults to
+preserving an input that already fits. Use `metadata: "strip"` to force
+re-encoding in that case.
 
 ## Backends
 

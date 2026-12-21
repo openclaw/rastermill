@@ -17,7 +17,7 @@ const jpeg = await rastermill.encode(imageBuffer, {
   resize: { maxSide: 1600 },
   quality: 85,
 });
-// => { data, format: "jpeg", mimeType: "image/jpeg", width, height, bytes, metadata: "stripped", resized, chosen }
+// => { data, format: "jpeg", mimeType: "image/jpeg", width, height, bytes, base64Bytes, metadata: "stripped", resized, chosen }
 ```
 
 Every method accepts a `Buffer`, `Uint8Array`, or `ArrayBuffer` as input.
@@ -47,7 +47,7 @@ unknown dimensions, inputs larger than `limits.inputPixels`, and resize targets
 larger than `limits.outputPixels`. External tools run with a timeout and a
 bounded output buffer. See [Configuration](./configuration.md) for the knobs.
 
-Encoded outputs strip metadata by default. `metadata: "preserve"` is a
-passthrough-only fast path: it preserves metadata only when the original bytes
-can be returned unchanged. Photon does not expose EXIF/GPS/ICC/XMP metadata
-APIs, so any real transform reports `metadata: "stripped"`.
+Re-encoding strips metadata. `metadata: "preserve"` can keep metadata only
+when Rastermill returns unchanged bytes. Automatic encoding with
+[dimension limits](./encode.md#dimension-limits) can preserve the input by
+default. Pass `metadata: "strip"` to force re-encoding.

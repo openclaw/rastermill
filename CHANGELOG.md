@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Refresh the build and test tools, including pnpm 12, Vite 8 and TypeScript 7.1. Use the same compiler for type checks and package builds.
+
 ## 0.4.2 - 2026-12-05
 
 **Highlights:** Fit byte-limited images without an explicit resize, preserve requested JPEG orientation, reject mismatched encoder output, and clear Vite development-tool security advisories.

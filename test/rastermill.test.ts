@@ -1,5 +1,5 @@
 import { execFile, spawnSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -237,7 +237,7 @@ async function withImageTool(
 ): Promise<void> {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "rastermill-tool-"));
   try {
-    const script = path.join(tmp, `${name}.js`);
+    const script = path.join(tmp, `${name}.cjs`);
     const log = path.join(tmp, "args.jsonl");
     await writeFile(
       script,
@@ -263,7 +263,7 @@ async function withImageTool(
 }
 
 async function writeHostCommand(tmp: string, name: string, lines: string[]): Promise<string> {
-  const js = path.join(tmp, `${name}.js`);
+  const js = path.join(tmp, `${name}.cjs`);
   await writeFile(js, ["#!/usr/bin/env node", ...lines].join("\n"), "utf8");
   await chmod(js, 0o755);
   if (process.platform !== "win32") {
@@ -569,7 +569,7 @@ describe("Rastermill", () => {
         await mkdir(first);
         await writeFile(path.join(first, "magick"), "", { mode: 0o644 });
         await mkdir(path.join(second, "magick"), { recursive: true });
-        await rename(script, path.join(bin, "magick"));
+        await symlink(script, path.join(bin, "magick"));
         vi.stubEnv(
           "PATH",
           [first, second, bin, path.dirname(process.execPath)].join(path.delimiter),
@@ -2227,7 +2227,7 @@ describe("Rastermill", () => {
   it("searches quality when encoding WebP within a byte budget", async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), "rastermill-webp-budget-"));
     try {
-      const script = path.join(tmp, "magick.js");
+      const script = path.join(tmp, "magick.cjs");
       await writeFile(
         script,
         [

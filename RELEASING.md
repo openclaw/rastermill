@@ -1,7 +1,7 @@
 # Releasing Rastermill
 
 Rastermill publishes the `rastermill` npm package and a GitHub Release through
-[`release-npm-package.yml@v1`](https://github.com/openclaw/release-workflows/blob/v1/.github/workflows/release-npm-package.yml).
+[`release-npm-package.yml@v1.13.1`](https://github.com/openclaw/release-workflows/blob/99313604435007b1bf10d809cf997a12458001e5/.github/workflows/release-npm-package.yml).
 There are no native release binaries, Homebrew formulas, or Sparkle artifacts.
 Do not publish from a local checkout; Actions owns both destinations.
 
@@ -10,7 +10,7 @@ Do not publish from a local checkout; Actions owns both destinations.
 Compare npm and GitHub with `CHANGELOG.md` before choosing a version. Update
 `package.json` and finalize exactly one `## X.Y.Z - YYYY-MM-DD` section with a
 short `**Highlights:**` paragraph, keeping an empty `## Unreleased` above it.
-Use the repository's pinned pnpm 11.28.4:
+Use the repository's pinned pnpm 12.30.1:
 
 ```sh
 pnpm install --frozen-lockfile
@@ -62,7 +62,7 @@ Dispatch `Release` on the current protected `main` with the version matching its
 metadata and a dated changelog section. `dry_run` defaults to `true`:
 
 ```sh
-gh workflow run release.yml --repo openclaw/rastermill --ref main -f version=0.4.0 -F dry_run=true
+gh workflow run release.yml --repo openclaw/rastermill --ref main -f version="$(node -p 'require("./package.json").version')" -F dry_run=true
 ```
 
 This checks current main even when that version has an older tag. It neither

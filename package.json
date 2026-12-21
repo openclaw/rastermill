@@ -40,7 +40,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "check": "tsgo --noEmit",
+    "check": "tsc --noEmit",
     "docs:build": "node scripts/build-docs-site.mjs",
     "docs:check": "pnpm docs:build && git diff --exit-code -- docs/*.html docs/favicon.svg docs/.nojekyll docs/llms.txt && test -z \"$(git ls-files --others --exclude-standard -- docs/*.html docs/favicon.svg docs/.nojekyll docs/llms.txt)\"",
     "format": "oxfmt .oxfmtrc.json package.json tsconfig.json tsconfig.build.json vitest.config.ts src test scripts",
@@ -57,17 +57,16 @@
     "@silvia-odwyer/photon-node": "0.3.4"
   },
   "devDependencies": {
-    "@types/node": "^22.20.5",
-    "@typescript/native-preview": "7.0.0-dev.20260707.2",
-    "@vitest/coverage-v8": "^5.0.3",
-    "oxfmt": "^0.72.0",
-    "oxlint": "^1.87.0",
-    "typescript": "^7.0.2",
-    "vite": "^7.3.8",
-    "vitest": "^5.0.3"
+    "@types/node": "^22.20.8",
+    "@vitest/coverage-v8": "^5.1.2",
+    "oxfmt": "^0.83.0",
+    "oxlint": "^1.98.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
   },
   "engines": {
     "node": ">=22"
   },
-  "packageManager": "pnpm@11.28.4"
+  "packageManager": "pnpm@12.30.1"
 }

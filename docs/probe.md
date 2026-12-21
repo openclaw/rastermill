@@ -30,6 +30,8 @@ type ImageProbe = {
   hint. For GIF, BMP, TIFF, HEIF, and AVIF, it is `null`.
 - `orientation` reports JPEG EXIF and TIFF orientation tags, or the equivalent
   HEIF/AVIF primary-image transform, when present.
+- For HEIF and AVIF, the major and compatible brands in the `ftyp` box identify
+  the format. AVIF takes precedence when both are present.
 - For linked TIFF pages, dimensions and orientation describe the largest page.
   This keeps the input pixel-budget check conservative; `encode` writes the first
   page using that page's own dimensions and orientation.

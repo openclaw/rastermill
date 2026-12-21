@@ -16,16 +16,7 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 const DEFAULT_SEARCH_SIDES = [2048, 1536, 1280, 1024, 800];
 const DEFAULT_PNG_COMPRESSION_LEVELS = [6, 7, 8, 9];
 const AVIF_BRANDS = new Set(["avif", "avis"]);
-const ISO_BMFF_IMAGE_BRANDS = new Set([
-    ...AVIF_BRANDS,
-    "heic",
-    "heix",
-    "hevc",
-    "hevx",
-    "heif",
-    "mif1",
-    "msf1",
-]);
+const HEIF_BRANDS = new Set(["heic", "heix", "hevc", "hevx", "heif", "mif1", "msf1"]);
 const ISO_BMFF_CONTAINER_BOXES = new Set([
     "edts",
     "ipco",
@@ -352,20 +343,26 @@ function readIsoBmffBoxSize(buffer, offset, end) {
     }
     return size32;
 }
-function hasIsoBmffBrand(buffer, brands) {
-    if (buffer.length < 16 || buffer.toString("ascii", 4, 8) !== "ftyp") {
-        return false;
+function readIsoBmffImageFormat(buffer) {
+    if (buffer.length < 16 || buffer.toString("latin1", 4, 8) !== "ftyp") {
+        return null;
     }
     const ftypSize = readIsoBmffBoxSize(buffer, 0, buffer.length);
-    if (!ftypSize || ftypSize < 16 || ftypSize > buffer.length) {
-        return false;
+    const major = buffer.readUInt32BE(0) === 1 ? 16 : 8;
+    if (ftypSize === null || ftypSize < major + 8 || ftypSize > buffer.length) {
+        return null;
     }
-    for (let offset = 8; offset + 4 <= ftypSize; offset += 4) {
-        if (brands.has(buffer.toString("ascii", offset, offset + 4))) {
-            return true;
-        }
+    let format = null;
+    for (let offset = major; offset + 4 <= ftypSize; offset += 4) {
+        if (offset === major + 4)
+            continue; // Numeric minor version, not a brand.
+        const brand = buffer.toString("latin1", offset, offset + 4);
+        if (AVIF_BRANDS.has(brand))
+            return "avif";
+        if (HEIF_BRANDS.has(brand))
+            format = "heif";
     }
-    return false;
+    return format;
 }
 function pickLargerImageMetadata(current, candidate) {
     if (!candidate) {
@@ -403,11 +400,6 @@ function findIsoBmffIspeMetadata(buffer, start, end, depth) {
         offset = boxEnd;
     }
     return largest;
-}
-function readLargestIsoBmffImageMetadata(buffer) {
-    return hasIsoBmffBrand(buffer, ISO_BMFF_IMAGE_BRANDS)
-        ? findIsoBmffIspeMetadata(buffer, 0, buffer.length, 0)
-        : null;
 }
 const EXIF_ORIENTATION_MATRICES = [
     [1, 0, 0, 1],
@@ -512,9 +504,6 @@ function multiplyOrientationMatrices(after, before) {
     ];
 }
 function readIsoBmffPrimaryItemMetadata(buffer) {
-    if (!hasIsoBmffBrand(buffer, ISO_BMFF_IMAGE_BRANDS)) {
-        return null;
-    }
     const topLevel = readIsoBmffBoxes(buffer, 0, buffer.length);
     const meta = topLevel?.find((box) => box.type === "meta");
     if (!meta || meta.dataStart + 4 > meta.end) {
@@ -581,6 +570,8 @@ function readIsoBmffPrimaryItemMetadata(buffer) {
     };
 }
 function readIsoBmffOrientation(buffer) {
+    if (!readIsoBmffImageFormat(buffer))
+        return null;
     return readIsoBmffPrimaryItemMetadata(buffer)?.orientation ?? null;
 }
 function readImageOrientation(buffer) {
@@ -667,14 +658,17 @@ function probeBufferHeader(buffer) {
             bytes: buffer.length,
         };
     }
-    const primaryHeif = readIsoBmffPrimaryItemMetadata(buffer);
-    const heif = primaryHeif?.metadata ?? readLargestIsoBmffImageMetadata(buffer);
-    if (heif) {
+    const format = readIsoBmffImageFormat(buffer);
+    if (format) {
+        const primary = readIsoBmffPrimaryItemMetadata(buffer);
+        const metadata = primary?.metadata ?? findIsoBmffIspeMetadata(buffer, 0, buffer.length, 0);
+        if (!metadata)
+            return null;
         return {
-            ...heif,
-            format: hasIsoBmffBrand(buffer, AVIF_BRANDS) ? "avif" : "heif",
+            ...metadata,
+            format,
             hasAlpha: null,
-            orientation: primaryHeif?.orientation ?? null,
+            orientation: primary?.orientation ?? null,
             bytes: buffer.length,
         };
     }
@@ -1306,8 +1300,10 @@ function classifyBackendError(error) {
         return "fatal";
     }
     const messages = [];
+    const seen = new Set();
     let current = error;
-    while (current instanceof Error) {
+    while (current instanceof Error && !seen.has(current)) {
+        seen.add(current);
         messages.push(current.message);
         if ("stderr" in current && typeof current.stderr === "string")
             messages.push(current.stderr);

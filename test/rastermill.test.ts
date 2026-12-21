@@ -649,6 +649,31 @@ describe("Rastermill", () => {
     });
   });
 
+  it("ignores the file type minor version when identifying HEIF and AVIF", () => {
+    const image = heifLikeImage({ width: 11, height: 7 });
+    image.write("avif", 12, "ascii");
+    expect(readImageProbeFromHeader(image)?.format).toBe("heif");
+    image.write("mp42heic", 8, "ascii");
+    expect(readImageProbeFromHeader(image)).toBeNull();
+  });
+
+  it("does not mask high bits in a file type brand", () => {
+    const image = heifLikeImage({ width: 11, height: 7 });
+    image[8] = 0xe8;
+    expect(readImageProbeFromHeader(image)).toBeNull();
+  });
+
+  it("reads compatible brands after a large file type header and its minor version", () => {
+    const meta = heifImageWithTransforms(11, 7, [{ type: "irot", value: 1 }]).subarray(16);
+    const ftyp = isoBox("ftyp", Buffer.concat([Buffer.alloc(8), Buffer.from("mif1avifheic")]));
+    ftyp.writeUInt32BE(1, 0);
+    ftyp.writeBigUInt64BE(BigInt(ftyp.length), 8);
+    const probe = () => readImageProbeFromHeader(Buffer.concat([ftyp, meta]));
+    expect(probe()).toMatchObject({ format: "heif", orientation: 8 });
+    ftyp.write("avif", 24, "ascii");
+    expect(probe()).toMatchObject({ format: "avif", orientation: 8 });
+  });
+
   it("returns conservative probes for malformed but recognizable headers", () => {
     const badLosslessWebp = Buffer.from(losslessWebpHeader(3, 2, false));
     badLosslessWebp[20] = 0x00;
@@ -2222,6 +2247,26 @@ describe("Rastermill", () => {
       expect(args).toContain("-strip");
       expect(args).not.toContain("-define");
     });
+  });
+
+  it("propagates a resolver error with a circular cause", async () => {
+    const failure = new Error("resolver failed");
+    // Fail a repeated visit instead of hanging the test on a regression.
+    let visited = false;
+    Object.defineProperty(failure, "cause", {
+      get() {
+        if (visited) throw new Error("revisited circular cause");
+        visited = true;
+        return failure;
+      },
+    });
+    const client = createRastermill({
+      execution: "external",
+      commandResolver: () => {
+        throw failure;
+      },
+    });
+    await expect(client.encode(rgbaImage(2, 2), { format: "png" })).rejects.toBe(failure);
   });
 
   it("searches quality when encoding WebP within a byte budget", async () => {

@@ -39,7 +39,7 @@ const rastermill = createRastermill({
 
 All numeric options must be positive safe integers; otherwise `createRastermill`
 throws.
-`temp.prefix` must be a filename prefix, not a path.
+Omit `execution` to use `auto`. Blank execution modes, temporary roots and prefixes throw `RASTERMILL_BAD_OPTION`. A prefix must be a filename prefix without directory separators, including when a callback supplies it. Dot prefixes stay inside the configured temporary root.
 
 ## Pixel budgets
 

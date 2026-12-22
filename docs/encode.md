@@ -176,7 +176,9 @@ const modelPayload = await rastermill.encode(input, {
 With the default size search and no `resize` option, Rastermill starts at the
 input’s longest side, capped at 2048 pixels, and tries smaller sizes as needed.
 
-Search axes depend on the output format:
+Omit a search axis for its default candidates. Supply a nonempty list of numbers for each axis used by the chosen format. Individual invalid sizes are skipped when another size works. Quality and compression settings must be finite numbers. Blank resize, metadata, format and transparency choices throw `RASTERMILL_BAD_OPTION` before codec selection.
+
+The output format determines which axes apply.
 
 - JPEG/WebP search `quality` and `maxSide`.
 - PNG searches `compressionLevel` and `maxSide`.

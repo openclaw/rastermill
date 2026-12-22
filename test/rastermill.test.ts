@@ -2519,6 +2519,75 @@ describe("Rastermill", () => {
     expect(commandResolver).not.toHaveBeenCalled();
   });
 
+  it.each(["", "  ", "\t"])("rejects blank execution and temp settings %j", async (blank) => {
+    for (const settings of [
+      { execution: blank as never },
+      { temp: { rootDir: blank } },
+      { temp: { prefix: blank } },
+    ]) {
+      expect(() => createRastermill(settings)).toThrow(
+        expect.objectContaining({ code: "RASTERMILL_BAD_OPTION" }),
+      );
+    }
+    const client = createRastermill({
+      execution: "external",
+      temp: { prefix: () => blank },
+      commandResolver: () => process.execPath,
+    });
+    await expect(client.encode(rgbaImage(2, 2), { format: "png" })).rejects.toMatchObject({
+      code: "RASTERMILL_BAD_OPTION",
+    });
+  });
+
+  it.each(["", "  ", "\t"])(
+    "rejects blank encode policies %j before selecting a codec",
+    async (blank) => {
+      const commandResolver = vi.fn<() => null>(() => null);
+      const client = createRastermill({ execution: "external", commandResolver });
+      for (const settings of [
+        { format: blank },
+        { format: "webp", quality: blank },
+        { format: "png", compressionLevel: blank },
+        { format: "png", maxBytes: 1000, search: { compressionLevel: [blank] } },
+        { format: "jpeg", maxBytes: 1000, search: { quality: [blank] } },
+        { transparent: { format: "png", compressionLevel: blank } },
+        { opaque: { format: "jpeg", quality: blank } },
+        { transparent: { format: blank }, limits: { maxWidth: 5 } },
+        { opaque: { format: blank }, limits: { maxWidth: 5 } },
+        { resize: { fit: blank, width: 2 } },
+        { metadata: blank, limits: { maxWidth: 5 } },
+        { transparency: blank, limits: { maxWidth: 5 } },
+      ]) {
+        await expect(client.encode(rgbaImage(4, 2), settings as never)).rejects.toMatchObject({
+          code: "RASTERMILL_BAD_OPTION",
+        });
+      }
+      expect(commandResolver).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects empty search lists instead of searching defaults", async () => {
+    for (const search of [{ quality: [] }, { compressionLevel: [] }, { maxSide: [] }]) {
+      await expect(
+        defaultEncode(rgbaImage(4, 2), {
+          format: "compressionLevel" in search ? "png" : "jpeg",
+          maxBytes: 1000,
+          search,
+        }),
+      ).rejects.toMatchObject({ code: "RASTERMILL_BAD_OPTION" });
+    }
+  });
+
+  it("keeps omitted defaults and explicit execution aliases", async () => {
+    for (const execution of [undefined, "auto", " in-process ", "INTERNAL"]) {
+      const processor = createRastermill(
+        execution === undefined ? {} : { execution: execution as never },
+      );
+      expect(await processor.probe(rgbaImage(3, 2))).toMatchObject({ width: 3, height: 2 });
+      expect(await processor.encode(rgbaImage(3, 2))).toMatchObject({ format: "jpeg" });
+    }
+  });
+
   it("uses typed errors for invalid options", async () => {
     const rastermill = createRastermill();
 
@@ -2564,29 +2633,34 @@ describe("Rastermill", () => {
     expect(commandResolver).not.toHaveBeenCalled();
   });
 
-  it("passes exact fill dimensions through to native backends", async () => {
-    await withImageTool("magick", { jpeg: jpegWithAppMetadata(4, 4) }, async (script, log) => {
-      const tempRoot = await mkdtemp(path.join(path.dirname(script), "secure-root-"));
-      const rastermill = createRastermill({
-        execution: "external",
-        temp: { rootDir: tempRoot, prefix: "custom-img-" },
-        commandResolver: (command) => (command === "magick" ? script : null),
-      });
+  it.each(["custom-img-", ".", ".."])(
+    "passes exact fill dimensions inside the temp root with prefix %j",
+    async (prefix) => {
+      await withImageTool("magick", { jpeg: jpegWithAppMetadata(4, 4) }, async (script, log) => {
+        const tempRoot = path.join(path.dirname(script), "parent", "secure-root");
+        await mkdir(tempRoot, { recursive: true });
+        const rastermill = createRastermill({
+          execution: "external",
+          temp: { rootDir: tempRoot, prefix: prefix === ".." ? () => prefix : prefix },
+          commandResolver: (command) => (command === "magick" ? script : null),
+        });
 
-      const result = await rastermill.encode(rgbaImage(8, 4), {
-        format: "jpeg",
-        resize: { fit: "fill", width: 4, height: 4 },
-      });
+        const result = await rastermill.encode(rgbaImage(8, 4), {
+          format: "jpeg",
+          resize: { fit: "fill", width: 4, height: 4 },
+        });
 
-      expect(result).toMatchObject({ width: 4, height: 4 });
-      const args = JSON.parse(await readFile(log, "utf8")) as string[];
-      expect(args).toContain("4x4!");
-      const inputArg = args.find((arg) => arg.endsWith("in.img[0]"));
-      expect(inputArg).toBeDefined();
-      const inputPath = inputArg?.slice(0, -"[0]".length) ?? "";
-      expect(path.relative(tempRoot, inputPath).startsWith("custom-img-")).toBe(true);
-    });
-  });
+        expect(result).toMatchObject({ width: 4, height: 4 });
+        const args = JSON.parse(await readFile(log, "utf8")) as string[];
+        expect(args).toContain("4x4!");
+        const inputArg = args.find((arg) => arg.endsWith("in.img[0]"));
+        expect(inputArg).toBeDefined();
+        const inputPath = inputArg?.slice(0, -"[0]".length) ?? "";
+        expect(path.dirname(path.dirname(inputPath))).toBe(tempRoot);
+        expect(path.basename(path.dirname(inputPath)).startsWith(prefix)).toBe(true);
+      });
+    },
+  );
 
   it("center-crops the middle columns for an internal cover resize", async () => {
     const rastermill = createRastermill({ execution: "internal" });

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep native processing workspaces inside `temp.rootDir` when a prefix is `.` or `..`.
+- Reject blank execution modes, temporary paths and encoding choices with `RASTERMILL_BAD_OPTION` so an empty setting cannot enable native tools or change output policy. Reject empty search lists instead of silently searching default candidates.
+
 ## 0.4.3 - 2026-12-21
 
 **Highlights:** Prevent hangs when a custom command resolver throws an error with a circular cause, fix HEIF and AVIF detection, and report invalid output formats before encoder lookup.

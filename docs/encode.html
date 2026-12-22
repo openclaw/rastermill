@@ -171,7 +171,8 @@
   transparency: <span class="hl-s">&quot;flatten&quot;</span>,
 });</code></pre>
 <p>With the default size search and no <code>resize</code> option, Rastermill starts at the input’s longest side, capped at 2048 pixels, and tries smaller sizes as needed.</p>
-<p>Search axes depend on the output format:</p>
+<p>Omit a search axis for its default candidates. Supply a nonempty list of numbers for each axis used by the chosen format. Individual invalid sizes are skipped when another size works. Quality and compression settings must be finite numbers. Blank resize, metadata, format and transparency choices throw <code>RASTERMILL_BAD_OPTION</code> before codec selection.</p>
+<p>The output format determines which axes apply.</p>
 <ul>
 <li>JPEG/WebP search <code>quality</code> and <code>maxSide</code>.</li>
 <li>PNG searches <code>compressionLevel</code> and <code>maxSide</code>.</li>

@@ -94,14 +94,14 @@ function normalizePositiveInteger(value, label) {
     return value;
 }
 function normalizeTempRootDir(value) {
-    const rootDir = value ?? os.tmpdir();
-    if (rootDir.trim().length === 0) {
+    const rootDir = value === undefined ? os.tmpdir() : value;
+    if (typeof rootDir !== "string" || rootDir.trim().length === 0) {
         throw rastermillError("RASTERMILL_BAD_OPTION", "temp.rootDir must not be empty");
     }
     return rootDir;
 }
 function validateTempPrefix(value) {
-    if (value.length === 0) {
+    if (typeof value !== "string" || value.trim().length === 0) {
         throw rastermillError("RASTERMILL_BAD_OPTION", "temp.prefix must not be empty");
     }
     if (value.includes("/") || value.includes("\\")) {
@@ -112,10 +112,8 @@ function validateTempPrefix(value) {
 function normalizeOptions(options) {
     const execution = normalizeExecutionMode(options.execution);
     const maxInputPixels = normalizePositiveInteger(options.limits?.inputPixels ?? DEFAULT_MAX_INPUT_PIXELS, "limits.inputPixels");
-    const tempPrefix = options.temp?.prefix ?? DEFAULT_TEMP_PREFIX;
-    if (typeof tempPrefix === "string") {
-        validateTempPrefix(tempPrefix);
-    }
+    const { prefix = DEFAULT_TEMP_PREFIX } = options.temp ?? {};
+    const tempPrefix = typeof prefix === "function" ? prefix : validateTempPrefix(prefix);
     return {
         execution,
         maxInputPixels,
@@ -128,10 +126,9 @@ function normalizeOptions(options) {
     };
 }
 function normalizeExecutionMode(value) {
-    const normalized = value?.trim().toLowerCase();
-    switch (normalized) {
-        case undefined:
-        case "":
+    if (value === undefined)
+        return "auto";
+    switch (typeof value === "string" ? value.trim().toLowerCase() : undefined) {
         case "auto":
             return "auto";
         case "internal":
@@ -1355,7 +1352,8 @@ function resolveTempPrefix(options) {
     return validateTempPrefix(prefix);
 }
 async function withImageTemp(options, fn) {
-    const dir = await mkdtemp(path.join(options.tempRootDir, resolveTempPrefix(options)));
+    // Join only the directory so "." and ".." stay literal prefixes for mkdtemp.
+    const dir = await mkdtemp(`${path.join(options.tempRootDir, path.sep)}${resolveTempPrefix(options)}`);
     try {
         return await fn({
             path: (name) => path.join(dir, name),
@@ -1804,16 +1802,32 @@ function encodeAutoFormatOptions(formatOptions, options) {
         ...(options.search === undefined ? {} : { search: options.search }),
     };
 }
+function searchAxis(search, axis) {
+    const values = search?.[axis];
+    if (values === undefined)
+        return undefined;
+    if (!Array.isArray(values) || values.length === 0) {
+        throw rastermillError("RASTERMILL_BAD_OPTION", `search.${axis} must be a nonempty list`);
+    }
+    // Invalid sizes are skipped individually during the resize search.
+    if (axis !== "maxSide") {
+        for (const value of values) {
+            if (!Number.isFinite(value)) {
+                throw rastermillError("RASTERMILL_BAD_OPTION", `search.${axis} must contain numbers`);
+            }
+        }
+    }
+    return values;
+}
 function searchSettings(options) {
     const { search } = options;
     if (options.format === "png") {
-        const levels = search?.compressionLevel?.length
-            ? search.compressionLevel
-            : DEFAULT_PNG_COMPRESSION_LEVELS;
+        const levels = searchAxis(search, "compressionLevel") ?? DEFAULT_PNG_COMPRESSION_LEVELS;
         return levels.map((compressionLevel) => ({ compressionLevel }));
     }
-    if (search?.quality?.length)
-        return search.quality.map((quality) => ({ quality }));
+    const qualities = searchAxis(search, "quality");
+    if (qualities)
+        return qualities.map((quality) => ({ quality }));
     if (options.format === "webp" && options.quality === undefined)
         return [{}];
     return [DEFAULT_JPEG_QUALITY, 75, 65, 55, 45, 35].map((quality) => ({ quality }));
@@ -1911,6 +1925,38 @@ function resizeForLimits(buffer, requested, limits, autoOrient, maxInputPixels) 
         enlarge: requested?.enlarge === true,
     };
 }
+function validateTuning(preference) {
+    const value = preference.format === "png" ? preference.compressionLevel : preference.quality;
+    if (value !== undefined && !Number.isFinite(value)) {
+        throw rastermillError("RASTERMILL_BAD_OPTION", "quality and compressionLevel must be numbers");
+    }
+}
+function validateEncodeOptions(options) {
+    function choice(name, value, allowed) {
+        if (value !== undefined && (typeof value !== "string" || !allowed.includes(value))) {
+            throw rastermillError("RASTERMILL_BAD_OPTION", `${name} must be one of ${allowed.join(", ")}`);
+        }
+    }
+    choice("resize.fit", options.resize?.fit, ["inside", "cover", "fill"]);
+    choice("metadata", options.metadata, ["strip", "preserve"]);
+    if (isAutoEncodeOptions(options)) {
+        choice("transparency", options.transparency, ["auto", "prefer", "preserve", "flatten"]);
+        if (options.opaque !== undefined && !isEncodedImageFormat(options.opaque?.format)) {
+            throw rastermillError("RASTERMILL_BAD_OPTION", "opaque.format must be jpeg, png, or webp");
+        }
+        if (options.transparent !== undefined &&
+            !["png", "webp"].includes(options.transparent?.format)) {
+            throw rastermillError("RASTERMILL_BAD_OPTION", "transparent.format must be png or webp");
+        }
+        if (options.opaque)
+            validateTuning(options.opaque);
+        if (options.transparent)
+            validateTuning(options.transparent);
+    }
+    else {
+        validateTuning(options);
+    }
+}
 function createProcessor(options) {
     const rastermill = {
         async probe(input) {
@@ -1955,6 +2001,7 @@ function createProcessor(options) {
         async encode(input, rawOptions) {
             const encodeOptions = { ...rawOptions };
             encodeOptions.signal?.throwIfAborted();
+            validateEncodeOptions(encodeOptions);
             const buffer = toBuffer(input);
             if (isAutoEncodeOptions(encodeOptions)) {
                 if (encodeOptions.limits) {
@@ -2058,8 +2105,9 @@ function createProcessor(options) {
             const maxBytes = normalizeByteBudget(encodeOptions);
             const metadata = assertHeaderPixelBudget(buffer, options.maxInputPixels);
             const orientedMetadata = autoOrientedMetadata(buffer, metadata, encodeOptions.autoOrient !== false);
-            const maxSides = encodeOptions.search?.maxSide?.length
-                ? [...encodeOptions.search.maxSide]
+            const sides = searchAxis(encodeOptions.search, "maxSide");
+            const maxSides = sides
+                ? [...sides]
                 : defaultSearchMaxSides(encodeOptions.resize, orientedMetadata);
             const settings = searchSettings(encodeOptions);
             let smallest = null;

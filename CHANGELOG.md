@@ -2,8 +2,12 @@
 
 ## Unreleased
 
-- Keep native processing workspaces inside `temp.rootDir` when a prefix is `.` or `..`.
+## 0.4.4 - 2026-12-22
+
+**Highlights:** Two security fixes in #65 address cases where an empty `execution` setting could enable native tools (since 0.3.0) and a `.` or `..` prefix could create a workspace outside the configured temporary folder (since 0.2.0).
+
 - Reject blank execution modes, temporary paths and encoding choices with `RASTERMILL_BAD_OPTION` so an empty setting cannot enable native tools or change output policy. Reject empty search lists instead of silently searching default candidates.
+- Keep native processing workspaces inside `temp.rootDir` when a prefix is `.` or `..`.
 
 ## 0.4.3 - 2026-12-21
 

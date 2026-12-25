@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pin CI actions to release commits and wait seven days before proposing routine Actions updates.
+
 ## 0.4.4 - 2026-12-22
 
 **Highlights:** Two security fixes in #65 address cases where an empty `execution` setting could enable native tools (since 0.3.0) and a `.` or `..` prefix could create a workspace outside the configured temporary folder (since 0.2.0).

@@ -1,7 +1,7 @@
 # Releasing Rastermill
 
 Rastermill publishes the `rastermill` npm package and a GitHub Release through
-[`release-npm-package.yml@v1.13.1`](https://github.com/openclaw/release-workflows/blob/99313604435007b1bf10d809cf997a12458001e5/.github/workflows/release-npm-package.yml).
+[`release-npm-package.yml`](https://github.com/openclaw/release-workflows/blob/647e723d6e55a329614665b2d0ace005aace7ad1/.github/workflows/release-npm-package.yml).
 There are no native release binaries, Homebrew formulas, or Sparkle artifacts.
 Do not publish from a local checkout; Actions owns both destinations.
 
